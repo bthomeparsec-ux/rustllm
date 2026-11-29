@@ -357,3 +357,66 @@ async fn e2e_model_management_admin_endpoints() {
     .await;
     assert_eq!(status, 400);
 }
+
+#[tokio::test]
+async fn e2e_persistence_survives_restart() {
+    let upstream = spawn_mock_upstream().await;
+    let mut path = std::env::temp_dir();
+    path.push(format!("rustllm-e2e-persist-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+
+    let cfg = CONFIG
+        .replace("__UPSTREAM__", &upstream)
+        .replace(
+            "general_settings:\n  master_key: sk-master-test\n",
+            &format!(
+                "general_settings:\n  master_key: sk-master-test\n  key_store_path: {}\n",
+                path.display()
+            ),
+        );
+    // sanity: the injection worked
+    assert!(cfg.contains("key_store_path"), "config injection failed");
+
+    // instance 1: create a key, spend some budget
+    let state = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state.clone());
+    let (_, key_body, _) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "persisted", "models": ["gpt-4o"]})),
+    )
+    .await;
+    let vk = key_body["key"].as_str().unwrap().to_string();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(path.exists(), "snapshot must be written");
+
+    // instance 2: same config (a "restart") -> key + spend restored
+    let state2 = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let app2 = build_app(state2.clone());
+    let (status, body, _) = call(
+        &app2,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200, "restored key must work, body: {body}");
+    let (_, info, _) = call(&app2, "GET", "/key/info", "sk-master-test", None).await;
+    let info_str = info.to_string();
+    assert!(info_str.contains("persisted"), "alias restored: {info_str}");
+    let (_, spend, _) = call(&app2, "GET", "/global/spend", "sk-master-test", None).await;
+    assert!(spend["total_requests"].as_u64().unwrap() >= 2, "spend restored: {spend}");
+
+    let _ = std::fs::remove_file(&path);
+}

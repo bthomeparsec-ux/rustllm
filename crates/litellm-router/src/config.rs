@@ -84,6 +84,9 @@ pub struct GeneralSettings {
     pub master_key: Option<String>,
     #[serde(default)]
     pub database_url: Option<String>,
+    /// Path to a JSON file where virtual keys + spend persist across restarts.
+    #[serde(default)]
+    pub key_store_path: Option<String>,
 }
 
 impl ProxyConfig {

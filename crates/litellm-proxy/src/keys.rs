@@ -88,6 +88,13 @@ impl KeyStore {
         self.keys.lock().unwrap().values().cloned().collect()
     }
 
+    pub fn restore(&self, keys: Vec<VirtualKey>) {
+        let mut map = self.keys.lock().unwrap();
+        for vk in keys {
+            map.insert(vk.key.clone(), vk);
+        }
+    }
+
     /// Validate a bearer token for a request to `model`.
     pub fn authenticate(&self, key: Option<&str>, model: &str) -> Result<(), KeyError> {
         let key = key.ok_or(KeyError::Unauthorized)?;
@@ -179,6 +186,36 @@ impl SpendTracker {
         self.inner.lock().unwrap().get(key).cloned().unwrap_or_default()
     }
 
+    /// Serializable spend snapshot (RPM windows are intentionally not
+    /// persisted: they are rolling 60s counters and reset on load).
+    pub fn snapshot(&self) -> HashMap<String, PersistedSpend> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    PersistedSpend {
+                        total_spend: v.total_spend,
+                        total_requests: v.total_requests,
+                        total_tokens: v.total_tokens,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn restore(&self, spend: HashMap<String, PersistedSpend>) {
+        let mut map = self.inner.lock().unwrap();
+        for (k, v) in spend {
+            let entry = map.entry(k).or_default();
+            entry.total_spend = v.total_spend;
+            entry.total_requests = v.total_requests;
+            entry.total_tokens = v.total_tokens;
+        }
+    }
+
     pub fn global_spend(&self) -> (f64, u64, u64) {
         self.inner
             .lock()
@@ -186,6 +223,14 @@ impl SpendTracker {
             .values()
             .fold((0.0, 0, 0), |(s, r, t), k| (s + k.total_spend, r + k.total_requests, t + k.total_tokens))
     }
+}
+
+/// Serializable subset of KeySpend for persistence.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PersistedSpend {
+    pub total_spend: f64,
+    pub total_requests: u64,
+    pub total_tokens: u64,
 }
 
 fn random_hex(n: usize) -> String {

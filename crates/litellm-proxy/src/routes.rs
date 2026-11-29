@@ -21,6 +21,7 @@ pub struct AppState {
     pub config: ProxyConfig,
     pub keys: KeyStore,
     pub spend: SpendTracker,
+    pub persist_path: Option<std::path::PathBuf>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -171,6 +172,7 @@ async fn chat_completions(
                 state
                     .spend
                     .record(&api_key, cost, resp.usage.total_tokens);
+                crate::persist::persist_if_configured(&state);
                 Json(resp).into_response()
             }
             Err(e) => {
@@ -224,6 +226,7 @@ async fn stream_response(state: SharedState, api_key: String, req: ChatRequest) 
         let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
         let cost = state.router.usage_cost(&model, &usage);
         state.spend.record(&api_key, cost, usage.total_tokens);
+        crate::persist::persist_if_configured(&state);
     });
     let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
     Sse::new(body_stream.map(|r| Ok::<_, std::convert::Infallible>(r.expect("infallible"))))
@@ -300,6 +303,7 @@ async fn key_generate(
         }),
         body["rpm_limit"].as_u64().map(|v| v as u32),
     );
+    crate::persist::persist_if_configured(&state);
     Json(serde_json::to_value(vk).unwrap_or_default()).into_response()
 }
 
@@ -464,6 +468,7 @@ async fn block_key(
     match body["key"].as_str() {
         Some(k) => {
             state.keys.block(k);
+            crate::persist::persist_if_configured(&state);
             Json(json!({"blocked": k})).into_response()
         }
         None => error_response(&LiteLLMError::BadRequest("missing field: key".into())),

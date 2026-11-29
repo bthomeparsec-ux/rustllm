@@ -1,4 +1,5 @@
 pub mod keys;
+pub mod persist;
 pub mod routes;
 
 pub use keys::{KeyError, KeyStore, KeySpend, SpendTracker, VirtualKey};
@@ -25,10 +26,20 @@ pub fn load_state_from_yaml(raw: &str) -> Result<Arc<AppState>, litellm_core::Li
     }
     let router = litellm_router::Router::from_config(&cfg);
     let keys = keys::KeyStore::new(cfg.general_settings.master_key.clone());
-    Ok(Arc::new(AppState {
+    let persist_path = cfg
+        .general_settings
+        .key_store_path
+        .clone()
+        .map(std::path::PathBuf::from);
+    let state = Arc::new(AppState {
         router,
         config: cfg,
         keys,
         spend: SpendTracker::new(),
-    }))
+        persist_path,
+    });
+    if let Some(path) = &state.persist_path {
+        persist::load_into(&state, path)?;
+    }
+    Ok(state)
 }
