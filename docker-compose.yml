@@ -1,0 +1,22 @@
+# Example: docker compose up -d
+services:
+  rustllm:
+    image: ghcr.io/bthomeparsec-ux/rustllm:latest
+    # or build locally:
+    # build: .
+    ports:
+      - "4000:4000"
+    environment:
+      RUSTLLM_MASTER_KEY: ${RUSTLLM_MASTER_KEY:-sk-master-change-me}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      # mount your own config over the bundled sample
+      - ./config.yaml:/app/config.yaml:ro
+      # persist virtual keys + spend across restarts
+      - rustllm-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  rustllm-data:

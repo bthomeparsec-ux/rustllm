@@ -41,6 +41,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 - [Keys & budgets](docs/keys-and-budgets.md)
 - [Testing strategy](docs/testing.md)
 - [Admin dashboard](docs/ui.md)
+- [Docker & GHCR deployment](docs/docker.md)
 - [Benchmarks vs litellm](docs/benchmarks.md) (~86x throughput, ~119x p50 latency, 71x faster cold start, 140x less memory)
 - [Codebase graph & coverage](docs/codebase-graph.md)
 - [Roadmap (part-by-part plan)](docs/roadmap.md)

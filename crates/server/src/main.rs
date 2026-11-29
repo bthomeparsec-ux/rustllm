@@ -16,6 +16,7 @@ async fn main() {
         .position(|a| a == "--config" || a == "-c")
         .and_then(|i| args.get(i + 1))
         .cloned()
+                .or_else(|| std::env::var("RUSTLLM_CONFIG_FILE_PATH").ok())
         .or_else(|| std::env::var("LITELLM_CONFIG_FILE_PATH").ok())
         .unwrap_or_else(|| "config.yaml".to_string());
 
@@ -24,6 +25,7 @@ async fn main() {
         .position(|a| a == "--port" || a == "-p")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
+                .or_else(|| std::env::var("RUSTLLM_PORT").ok().and_then(|p| p.parse().ok()))
         .or_else(|| std::env::var("LITELLM_PORT").ok().and_then(|p| p.parse().ok()))
         .unwrap_or(4000);
 
@@ -32,6 +34,7 @@ async fn main() {
         .position(|a| a == "--host")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
+                .or_else(|| std::env::var("RUSTLLM_HOST").ok().and_then(|h| h.parse().ok()))
         .or_else(|| std::env::var("LITELLM_HOST").ok().and_then(|h| h.parse().ok()))
         .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
 
@@ -48,7 +51,7 @@ async fn main() {
     tracing::info!(
         models = ?models,
         master_key_set = state.keys.master_key().is_some(),
-        "litellm-rs proxy starting"
+        "rustllm proxy starting"
     );
 
     let addr = SocketAddr::new(host, port);

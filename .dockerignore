@@ -1,0 +1,10 @@
+target/
+.git/
+.github/
+ui/node_modules/
+crates/rustllm-proxy/src/ui-assets/BUILD_INFO.txt
+bench/
+docs/
+security/
+*.md
+docker-compose*.yml
