@@ -386,6 +386,25 @@ impl Router {
         dep.embeddings(req).await
     }
 
+    /// Legacy /v1/completions passthrough via the first deployment.
+    pub async fn completion(&self, model: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        let dep = self
+            .deployments
+            .lock()
+            .unwrap()
+            .get(model)
+            .and_then(|v| v.first())
+            .cloned()
+            .ok_or_else(|| LiteLLMError::NotFound(format!(
+                "model `{model}` not found for completions"
+            )))?;
+        let mut body = body;
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("model".into(), serde_json::json!(dep.model()));
+        }
+        dep.completion(body).await
+    }
+
     pub fn usage_cost(&self, model: &str, usage: &Usage) -> f64 {
         litellm_core::cost(model, usage.prompt_tokens, usage.completion_tokens)
     }

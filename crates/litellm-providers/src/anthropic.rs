@@ -492,3 +492,18 @@ mod tests {
         assert_eq!(out.object, "chat.completion");
     }
 }
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_completions_not_supported() {
+        let p = AnthropicProvider::with_base("claude-test", "http://127.0.0.1:9/v1", "k");
+        let err = p
+            .completion(serde_json::json!({"model": "claude-test", "prompt": "hi"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LiteLLMError::BadRequest(_)), "got: {err}");
+    }
+}

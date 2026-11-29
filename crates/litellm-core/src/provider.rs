@@ -41,6 +41,14 @@ pub trait ChatProvider: Deployment {
 
     async fn embeddings(&self, req: &crate::EmbeddingRequest)
         -> Result<crate::EmbeddingResponse>;
+
+    /// Legacy OpenAI text completions (/v1/completions). Providers that do
+    /// not support the endpoint return BadRequest by default.
+    async fn completion(&self, _body: serde_json::Value) -> Result<serde_json::Value> {
+        Err(crate::error::LiteLLMError::BadRequest(
+            "provider does not support legacy completions".into(),
+        ))
+    }
 }
 
 /// Shared helpers for building chunk responses.

@@ -33,5 +33,5 @@ Binary + CLI (config/port/host + env fallbacks), loopback default bind.
 | Budgets per team/org | teams, orgs, max_parallel_requests enforcement |
 | Observability | OpenTelemetry spans, Langfuse hooks, `/spend/logs` |
 | Admin endpoints | `/model/info`, `/model/new`, config reload |
-| Legacy endpoints | `/v1/completions`, batches, fine-tuning |
+| Legacy endpoints | batches, fine-tuning (`/v1/completions` shipped in Part 11) |
 | Guardrails | request/response hooks, secret blocking |

@@ -469,6 +469,48 @@ async fn global_spend(
     .into_response()
 }
 
+async fn legacy_completions(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    let model = match body["model"].as_str() {
+        Some(m) => m.to_string(),
+        None => return error_response(&LiteLLMError::BadRequest("missing field: model".into())),
+    };
+    if let Err(e) = state.keys.authenticate(Some(&api_key), &model) {
+        return key_error_response(&e);
+    }
+    if !state.router.has_model(&model) {
+        return error_response(&LiteLLMError::NotFound(format!(
+            "model `{model}` not found; call GET /v1/models to see available models"
+        )));
+    }
+    match state.router.completion(&model, body).await {
+        Ok(resp) => {
+            let usage = serde_json::from_value::<Usage>(
+                resp.get("usage").cloned().unwrap_or(Value::Null),
+            )
+            .unwrap_or_default();
+            let cost = state.router.usage_cost(&model, &usage);
+            state.metrics.add_counter("rustllm_tokens_total", &[("direction", "prompt"), ("model", &model)], usage.prompt_tokens);
+            state.metrics.add_counter("rustllm_tokens_total", &[("direction", "completion"), ("model", &model)], usage.completion_tokens);
+            state.metrics.add_counter("rustllm_spend_dollars_total", &[], (cost * 1_000_000.0) as u64);
+            state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
+            state.spend.record(&api_key, cost, usage.total_tokens);
+            crate::persist::persist_if_configured(&state);
+            Json(resp).into_response()
+        }
+        Err(e) => {
+            state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &model)]);
+            error_response(&e)
+        }
+    }
+}
+
 async fn model_info(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -648,6 +690,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/models", get(list_models))
+        .route("/v1/completions", post(legacy_completions))
         .route("/health/liveliness", get(health_liveliness))
         .route("/health/readiness", get(health_readiness))
         .route("/key/generate", post(key_generate))

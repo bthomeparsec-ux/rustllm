@@ -226,6 +226,29 @@ impl ChatProvider for OpenAiProvider {
         Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))
     }
 
+    async fn completion(&self, mut body: Value) -> Result<Value> {
+        let mut b = match body.take() {
+            Value::Object(m) => m,
+            _ => return Err(LiteLLMError::BadRequest("completion body must be an object".into())),
+        };
+        b.insert("model".into(), json!(self.model));
+        let url = format!("{}/completions", self.api_base);
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(url)
+            .headers(self.auth_headers())
+            .json(&Value::Object(b))
+            .send()
+            .await
+            .map_err(|e| map_upstream(e, None))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(LiteLLMError::Upstream { status: status.as_u16(), body: text });
+        }
+        resp.json().await.map_err(|e| map_upstream(e, Some(status)))
+    }
+
     async fn embeddings(&self, req: &EmbeddingRequest) -> Result<EmbeddingResponse> {
         let client = reqwest::Client::new();
         let mut body = Map::new();

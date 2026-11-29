@@ -32,7 +32,21 @@ general_settings:
 "#;
 
 async fn spawn_mock_upstream() -> String {
-    let app = axum::Router::new().route(
+    let app = axum::Router::new()
+        .route(
+        "/v1/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            axum::Json(json!({
+                "id": "cmpl-1",
+                "object": "text_completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [{"text": "legacy reply", "index": 0, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+            }))
+        }),
+    )
+        .route(
         "/v1/chat/completions",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             if body["model"].as_str().unwrap_or_default().contains("slow") {
@@ -734,4 +748,51 @@ async fn e2e_metrics_endpoint() {
         body.contains("rustllm_spend_dollars_total "),
         "body: {body}"
     );
+}
+
+#[tokio::test]
+async fn e2e_legacy_completions() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // auth + validation
+    let (status, _, _) = call(&app, "POST", "/v1/completions", "", Some(json!({"model": "gpt-4o"}))).await;
+    assert_eq!(status, 401);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/completions",
+        "sk-master-test",
+        Some(json!({"prompt": "hi"})),
+    )
+    .await;
+    assert_eq!(status, 400, "missing model");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/completions",
+        "sk-master-test",
+        Some(json!({"model": "no-such-model", "prompt": "hi"})),
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    // happy path: passthrough with model substitution and spend recording
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "prompt": "hi", "max_tokens": 5})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["object"], "text_completion");
+    assert_eq!(body["model"], "gpt-4o", "upstream model is the deployment model");
+    assert_eq!(body["choices"][0]["text"], "legacy reply");
+    let (_, spend, _) = call(&app, "GET", "/global/spend", "sk-master-test", None).await;
+    assert!(spend["total_requests"].as_u64().unwrap() >= 1);
+    let (_, _, metrics) = call(&app, "GET", "/metrics", "", None).await;
+    assert!(metrics.contains("rustllm_requests_total{status=\"200\",model=\"gpt-4o\"}"), "metrics: {metrics}");
 }
