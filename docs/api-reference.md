@@ -77,6 +77,14 @@ Returns `200 "I'm alive!"`.
 ```
 Returns the created virtual key object (the only time the raw key is returned).
 
+### POST `/key/update`
+
+```json
+{"key": "sk-...", "max_budget": 10.0, "models": ["gpt-4o"], "rpm_limit": 60,
+ "max_parallel_requests": 5, "expires_at": 1735689600, "blocked": false}
+```
+All fields optional; only provided fields are patched. `404` for unknown keys.
+
 ### GET `/key/info`
 
 List of keys with spend aggregated per key; keys are masked (`sk-abcd1234...wxyz`).
@@ -88,11 +96,53 @@ List of keys with spend aggregated per key; keys are masked (`sk-abcd1234...wxyz
 ```
 Blocks the key immediately; subsequent requests get 401.
 
+## POST `/key/generate` extras
+
+`expires_at` (unix seconds) and `max_parallel_requests` are accepted in
+addition to `key_alias`, `max_budget`, `models`, `rpm_limit`.
+
+## Model management (master only)
+
+### GET `/model/info`
+
+All models with their deployments (id, upstream model, provider, weight).
+
+### POST `/model/new`
+
+```json
+{"model_name": "gpt-4o-eu", "litellm_params": {"model": "openai/gpt-4o", "api_base": "https://eu.example/v1", "api_key": "sk-...", "weight": 2}}
+```
+The model is usable immediately. Same `litellm_params` grammar as config.yaml
+(including `azure_deployment_name`/`api_version`).
+
+### POST `/model/delete`
+
+```json
+{"model": "gpt-4o-eu"}
+```
+Removes all deployments for the model. `404` if absent.
+
 ## GET `/global/spend` (master only)
 
 ```json
 {"total_spend": 0.42, "total_requests": 12, "total_tokens": 8137}
 ```
+
+## GET `/spend/logs` (master only)
+
+The last 100 requests (most recent first), from a bounded ring buffer of
+1000 entries:
+
+```json
+{"count": 2, "logs": [
+  {"request_id": "chatcmpl-...", "timestamp": 1730000000, "key": "sk-abc...wxyz",
+   "key_alias": "team-a", "model": "gpt-4o", "prompt_tokens": 10,
+   "completion_tokens": 5, "cost": 0.000125, "status": 200,
+   "duration_ms": 318, "stream": false}
+]}
+```
+Failed requests (including unknown-model 404s) are logged with their error
+status and zero cost. Keys are always masked in logs.
 
 ---
 

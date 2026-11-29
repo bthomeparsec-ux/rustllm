@@ -19,6 +19,7 @@ Virtual keys are random `sk-<24 hex>` values held in the in-memory `KeyStore`.
 | `rpm_limit` | max requests per rolling 60s window (429 when exceeded) |
 | `blocked` | instant 401 for all requests |
 | `expires_at` | unix-seconds expiry; 401 after |
+| `max_parallel_requests` | in-flight request ceiling per key; over-limit concurrent requests get 429; slots release on completion |
 
 ## Spend tracking
 
@@ -36,6 +37,18 @@ Virtual keys are random `sk-<24 hex>` values held in the in-memory `KeyStore`.
 5. model configured → 404
 6. inference → upstream errors surface with upstream status
 
+## Updating keys
+
+`POST /key/update` (master) patches any subset of the fields above on an
+existing key (404 for unknown keys). `/key/generate` additionally accepts
+`expires_at` and `max_parallel_requests`.
+
 ## Persistence
 
-State is in-memory by design; restarts reset spend and keys. The stores are isolated in `litellm-proxy::keys` so a Postgres/SQLite backend can replace them without touching route handlers (roadmap: `database_url` support).
+Set `general_settings.key_store_path` to a file path: an atomic JSON
+snapshot of all virtual keys and spend counters is written on every key
+mutation and spend record, and restored at boot. RPM windows and in-flight
+counters reset on load (rolling runtime state). Without the setting,
+state is in-memory and restarts reset keys and spend; the stores are
+isolated in `litellm-proxy::keys`/`litellm-proxy::persist` so a
+Postgres/SQLite backend can replace them without touching route handlers.

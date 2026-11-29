@@ -4,7 +4,10 @@ The router owns model resolution, failover, and budget-grade cost accounting.
 
 ## Deployments
 
-A **deployment** = one configured `model_list` entry: a provider adapter bound to concrete credentials and an endpoint. A **model_name** maps to 1..n deployments; multiple deployments under one name are load-balanced (uniform random, equivalent to litellm's `simple-shuffle`).
+A **deployment** = one configured `model_list` entry: a provider adapter bound to concrete credentials and an endpoint. A **model_name** maps to 1..n deployments; multiple deployments under one name are load-balanced by `router_settings.routing_strategy`:
+
+- `simple-shuffle` (default): weighted random pick per attempt — each deployment gets a share of traffic proportional to its `weight` extra (default 1).
+- `latency-based`: deployments ordered by EWMA latency (`0.7·old + 0.3·sample` ms, updated on every successful chat). Untried deployments sort first, so every deployment is probed at least once before ranking takes over.
 
 ## Candidate chain
 

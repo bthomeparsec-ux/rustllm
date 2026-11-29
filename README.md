@@ -18,11 +18,12 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 ## Features
 
 - **OpenAI-compatible API**: `/v1/chat/completions` (streaming SSE + non-streaming), `/v1/embeddings`, `/v1/models`, `/health/*`
-- **Providers**: OpenAI + any OpenAI-compatible base (vLLM, Ollama, Groq, ...), Azure OpenAI, Anthropic (full tool-call translation), Gemini
-- **Routing**: multiple deployments per model, fallbacks, retries, timeouts, per-deployment cooldowns
-- **Virtual keys**: model allowlists, USD budgets, RPM limits, spend tracking, key blocking
-- **Pricing**: the full litellm `model_prices_and_context_window.json` catalog embedded — per-request cost accounting
-- **Offline test suite**: 20+ unit tests + 5 end-to-end tests against in-process mock upstreams
+- **Providers**: OpenAI + any OpenAI-compatible base (vLLM, Ollama, Mistral, DeepSeek, Groq, Together, ...), Azure OpenAI, Anthropic (full tool-call translation), Gemini
+- **Routing**: multiple deployments per model, weighted `simple-shuffle` or `latency-based` (EWMA) strategies, fallbacks, retries, timeouts, per-deployment cooldowns
+- **Virtual keys**: model allowlists, USD budgets, RPM limits, per-key parallel-request limits, expiry, spend tracking, update/block, optional file-backed persistence across restarts
+- **Admin API** (master key): `/key/generate|info|update|block`, `/model/info|new|delete`, `/global/spend`, `/spend/logs`
+- **Pricing**: the full litellm `model_prices_and_context_window.json` catalog embedded — per-request cost accounting and request logs
+- **Offline test suite**: 80+ tests including 11 end-to-end tests against in-process mock upstreams
 
 ## Documentation
 

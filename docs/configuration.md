@@ -23,7 +23,29 @@ model_list:
 | `api_base` | string | override the provider endpoint (any OpenAI-compatible URL) |
 | `api_key` | string | inline key (avoid in production) |
 | `api_key_env` | string | env var name holding the key |
-| *(other)* | any | forwarded to the provider as extra body fields |
+| *(other)* | any | forwarded to the provider as extra body fields; special keys below are consumed by the router instead |
+
+**Router-consumed extras** (not forwarded):
+
+| Key | Effect |
+|---|---|
+| `weight` | routing weight (weighted sampling; default 1) |
+| `azure_deployment_name` | Azure deployment name (with the `azure/` model tag) |
+| `api_version` | Azure API version (default `2024-02-01`) |
+| `api_base` | alternative place to set the endpoint |
+
+**Azure example**:
+
+```yaml
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: azure/gpt-4o
+      api_base: https://myresource.openai.azure.com
+      api_key_env: AZURE_API_KEY
+      azure_deployment_name: my-gpt4o-deployment
+      api_version: 2024-06-01
+```
 
 Key resolution order: `api_key` → `api_key_env` → first non-empty of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AZURE_API_KEY`.
 
@@ -53,17 +75,27 @@ router_settings:
   fallbacks:                   # try these model_names when the primary fails
     - gpt-4o: [claude-sonnet, local-ollama]
   allowed_fails: 3             # consecutive fails before cooldown
-  cooldown_time_seconds: 60   # deployment cooldown after allowed_fails
-  routing_strategy: simple-shuffle  # accepted; behavior is random pick
+  cooldown_time_seconds: 60    # deployment cooldown after allowed_fails
+  routing_strategy: simple-shuffle  # or: latency-based
 ```
+
+`routing_strategy`:
+- `simple-shuffle` — random pick among healthy deployments, weighted by `weight`
+- `latency-based` — lowest EWMA latency first (0.7·old + 0.3·sample on each success); untried deployments are probed first so every deployment gets measured before ranking kicks in
 
 ## `general_settings`
 
 ```yaml
 general_settings:
   master_key: sk-master-...   # full-access admin key
-  database_url: ""             # accepted, not yet used (in-memory key store)
+  key_store_path: ./keys.json # persist virtual keys + spend across restarts
+  database_url: ""             # accepted, not yet used
 ```
+
+`key_store_path` writes an atomic JSON snapshot on every key mutation and
+spend record, and loads it at boot. Corrupt or future-version files fail
+startup with a config error. RPM windows reset on load (they are rolling
+counters).
 
 ## Environment overrides
 
