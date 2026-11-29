@@ -40,6 +40,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 - [Router](docs/router.md)
 - [Keys & budgets](docs/keys-and-budgets.md)
 - [Testing strategy](docs/testing.md)
+- [Codebase graph & coverage](docs/codebase-graph.md)
 - [Roadmap (part-by-part plan)](docs/roadmap.md)
 
 ## Layout
