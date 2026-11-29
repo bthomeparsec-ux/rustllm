@@ -5,7 +5,7 @@ FROM rust:1-slim AS builder
 WORKDIR /build
 
 # cache mounts keep dependencies compiled across builds
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml ./
 COPY crates crates/
 COPY ui ui/
 # ui build output is committed (src/ui-assets) — no Node needed in the image
