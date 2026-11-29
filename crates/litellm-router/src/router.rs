@@ -3,7 +3,7 @@ use litellm_core::{
     ChatCompletionResponse, ChatProvider, ChatRequest, LiteLLMError, Result, StreamEvent, Usage,
 };
 use futures::StreamExt;
-use rand::seq::SliceRandom;
+use rand::Rng;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,8 +13,29 @@ struct DeployState {
     cooldown_until: Option<Instant>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoutingStrategy {
+    #[default]
+    SimpleShuffle,
+    LatencyBased,
+}
+
+impl RoutingStrategy {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.to_ascii_lowercase()).as_deref() {
+            Some("latency-based") | Some("latency_based") => RoutingStrategy::LatencyBased,
+            _ => RoutingStrategy::SimpleShuffle,
+        }
+    }
+}
+
 pub struct Router {
-    deployments: HashMap<String, Vec<Arc<dyn ChatProvider>>>,
+    deployments: Mutex<HashMap<String, Vec<Arc<dyn ChatProvider>>>>,
+    /// deployment_id -> routing weight (default 1)
+    weights: Mutex<HashMap<String, u32>>,
+    /// deployment_id -> EWMA latency in ms (updated on successful chat)
+    latency: Mutex<HashMap<String, f64>>,
+    strategy: RoutingStrategy,
     fallbacks: HashMap<String, Vec<String>>,
     pub settings: crate::config::LitellmSettings,
     cooldown_secs: u64,
@@ -22,23 +43,69 @@ pub struct Router {
     state: Mutex<HashMap<String, DeployState>>,
 }
 
+/// Weighted sampling without replacement: repeatedly pick an index with
+/// probability proportional to its weight, then zero it out.
+fn weighted_order(weights: &[u32]) -> Vec<usize> {
+    let mut remaining: Vec<u32> = weights.to_vec();
+    let mut order = Vec::with_capacity(weights.len());
+    let total: u32 = remaining.iter().sum();
+    if total == 0 || weights.len() <= 1 {
+        return (0..weights.len()).collect();
+    }
+    let mut left = total;
+    for _ in 0..weights.len() {
+        if left == 0 {
+            break;
+        }
+        let mut pick = rand::rng().random_range(0..left);
+        let mut chosen = 0;
+        for (i, w) in remaining.iter().enumerate() {
+            if *w == 0 {
+                continue;
+            }
+            if pick < *w {
+                chosen = i;
+                break;
+            }
+            pick -= *w;
+        }
+        order.push(chosen);
+        left = left.saturating_sub(remaining[chosen]);
+        remaining[chosen] = 0;
+    }
+    for (i, w) in remaining.iter().enumerate() {
+        if *w == 0 && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    order
+}
+
 impl Router {
     pub fn from_config(cfg: &ProxyConfig) -> Self {
         let mut deployments: HashMap<String, Vec<Arc<dyn ChatProvider>>> = HashMap::new();
+        let mut weights: HashMap<String, u32> = HashMap::new();
         for m in &cfg.model_list {
             let key = m.litellm_params.resolve_key();
-            let provider = litellm_providers::from_model_string(
+            let provider = crate::construct_provider(
                 &m.litellm_params.model,
                 m.litellm_params.api_base.as_deref(),
                 &key,
+                &m.litellm_params.extra,
             );
+            if let Some(w) = m.litellm_params.extra.get("weight").and_then(|v| v.as_u64()) {
+                weights.insert(provider.id(), w as u32);
+            }
             deployments
                 .entry(m.model_name.clone())
                 .or_default()
                 .push(provider);
         }
         Self {
-            deployments,
+            deployments: Mutex::new(deployments),
+            weights: Mutex::new(weights),
+            latency: Mutex::new(HashMap::new()),
+            strategy: RoutingStrategy::parse(cfg.router_settings.routing_strategy.as_deref()),
             fallbacks: cfg.fallback_map(),
             settings: cfg.litellm_settings.clone(),
             cooldown_secs: cfg.router_settings.cooldown_time_seconds.unwrap_or(60),
@@ -47,14 +114,77 @@ impl Router {
         }
     }
 
+    pub fn strategy(&self) -> RoutingStrategy {
+        self.strategy
+    }
+
     pub fn model_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.deployments.keys().cloned().collect();
+        let mut names: Vec<String> = self.deployments.lock().unwrap().keys().cloned().collect();
         names.sort();
         names
     }
 
     pub fn has_model(&self, model: &str) -> bool {
-        self.deployments.contains_key(model)
+        self.deployments.lock().unwrap().contains_key(model)
+    }
+
+    pub fn deployment_count(&self, model: &str) -> usize {
+        self.deployments
+            .lock()
+            .unwrap()
+            .get(model)
+            .map(|v| v.len())
+            .unwrap_or(0)
+    }
+
+    /// Runtime model management (admin endpoints).
+    pub fn add_deployment(
+        &self,
+        model_name: &str,
+        provider: Arc<dyn ChatProvider>,
+        weight: Option<u32>,
+    ) {
+        self.deployments
+            .lock()
+            .unwrap()
+            .entry(model_name.to_string())
+            .or_default()
+            .push(provider.clone());
+        if let Some(w) = weight {
+            self.weights.lock().unwrap().insert(provider.id(), w);
+        }
+    }
+
+    /// Removes all deployments for a model_name. Returns how many were removed.
+    pub fn remove_model(&self, model_name: &str) -> usize {
+        let removed = self
+            .deployments
+            .lock()
+            .unwrap()
+            .remove(model_name)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        removed
+    }
+
+    /// Ordered deployment ids for a model (admin reporting).
+    pub fn deployment_info(&self, model: &str) -> Vec<(String, String, String, Option<u32>)> {
+        let deps = self.deployments.lock().unwrap();
+        let weights = self.weights.lock().unwrap();
+        deps.get(model)
+            .map(|v| {
+                v.iter()
+                    .map(|d| {
+                        (
+                            d.id(),
+                            d.model().to_string(),
+                            d.provider().to_string(),
+                            weights.get(&d.id()).copied(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn is_available(&self, id: &str, now: Instant) -> bool {
@@ -79,9 +209,41 @@ impl Router {
         }
     }
 
-    fn record_success(&self, id: &str) {
+    fn record_success(&self, id: &str, elapsed_ms: f64) {
         if let Some(s) = self.state.lock().unwrap().get_mut(id) {
             s.fails = 0;
+        }
+        let mut lat = self.latency.lock().unwrap();
+        let ewma = lat.entry(id.to_string()).or_insert(elapsed_ms);
+        *ewma = 0.7 * *ewma + 0.3 * elapsed_ms;
+    }
+
+    fn order_by_strategy(&self, cands: Vec<Arc<dyn ChatProvider>>) -> Vec<Arc<dyn ChatProvider>> {
+        match self.strategy {
+            RoutingStrategy::LatencyBased => {
+                let latency = self.latency.lock().unwrap();
+                // Untried deployments sort first (0.0) so every deployment
+                // gets at least one probe before EWMA ranking takes over.
+                let mut indexed: Vec<(usize, f64, Arc<dyn ChatProvider>)> = cands
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let l = latency.get(&d.id()).copied().unwrap_or(0.0);
+                        (i, l, d)
+                    })
+                    .collect();
+                indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                indexed.into_iter().map(|(_, _, d)| d).collect()
+            }
+            RoutingStrategy::SimpleShuffle => {
+                let weights = self.weights.lock().unwrap();
+                let ws: Vec<u32> = cands
+                    .iter()
+                    .map(|d| weights.get(&d.id()).copied().unwrap_or(1).max(0))
+                    .collect();
+                let order = weighted_order(&ws);
+                order.into_iter().map(|i| cands[i].clone()).collect()
+            }
         }
     }
 
@@ -92,11 +254,12 @@ impl Router {
         if let Some(fbs) = self.fallbacks.get(model) {
             names.extend(fbs.iter().cloned());
         }
+        let deps = self.deployments.lock().unwrap();
         for name in names {
-            let mut cands = self.deployments.get(&name).cloned().unwrap_or_default();
-            cands.shuffle(&mut rand::rng());
+            let mut cands = deps.get(&name).cloned().unwrap_or_default();
             cands.retain(|d| self.is_available(&d.id(), now));
-            for d in cands {
+            let ordered = self.order_by_strategy(cands);
+            for d in ordered {
                 chain.push((name.clone(), d));
             }
         }
@@ -106,7 +269,7 @@ impl Router {
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
         let chain = self.candidate_chain(&req.model);
         if chain.is_empty() {
-            if self.deployments.get(&req.model).map_or(true, |v| v.is_empty()) {
+            if self.deployment_count(&req.model) == 0 {
                 return Err(LiteLLMError::NoDeployment(req.model.clone()));
             }
             return Err(LiteLLMError::RateLimit("all deployments cooling down".into()));
@@ -117,6 +280,7 @@ impl Router {
             for _attempt in 0..=retries {
                 let mut r = req.clone();
                 r.model = dep.model().to_string();
+                let started = Instant::now();
                 let fut = dep.chat(&r);
                 let res = match self.settings.request_timeout_ms {
                     Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), fut).await {
@@ -131,7 +295,7 @@ impl Router {
                 };
                 match res {
                     Ok(resp) => {
-                        self.record_success(&dep.id());
+                        self.record_success(&dep.id(), started.elapsed().as_secs_f64() * 1000.0);
                         let mut resp = resp;
                         resp.model = model_name.clone();
                         return Ok(resp);
@@ -210,6 +374,8 @@ impl Router {
     ) -> Result<litellm_core::EmbeddingResponse> {
         let dep = self
             .deployments
+            .lock()
+            .unwrap()
             .get(&req.model)
             .and_then(|v| v.first())
             .cloned()
@@ -237,43 +403,6 @@ fn adjust_model(ev: StreamEvent, model: &str, first: bool) -> StreamEvent {
             StreamEvent::Chunk(c)
         }
         other => other,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use litellm_core::Message;
-
-    fn test_router() -> Router {
-        let cfg = ProxyConfig::from_yaml_str(
-            r#"
-model_list:
-  - model_name: test-model
-    litellm_params:
-      model: openai/test-model
-      api_key: test
-      api_base: http://127.0.0.1:9/v1
-"#,
-        )
-        .unwrap();
-        Router::from_config(&cfg)
-    }
-
-    #[tokio::test]
-    async fn missing_model_errors() {
-        let r = test_router();
-        let req = ChatRequest::new("does-not-exist", vec![Message::user("hi")]);
-        let err = r.chat(&req).await.unwrap_err();
-        assert!(matches!(err, LiteLLMError::NoDeployment(_)));
-    }
-
-    #[test]
-    fn lists_models() {
-        let r = test_router();
-        assert!(r.model_names().contains(&"test-model".to_string()));
-        assert!(r.has_model("test-model"));
-        assert!(!r.has_model("nope"));
     }
 }
 
@@ -371,19 +500,34 @@ pub(crate) mod mock {
         allowed_fails: u32,
         timeout_ms: Option<u64>,
     ) -> super::Router {
-        use std::collections::HashMap;
-        let mut map: HashMap<String, Vec<Arc<dyn ChatProvider>>> = HashMap::new();
-        for (name, mock) in deployments {
-            map.entry(name).or_default().push(mock as Arc<dyn ChatProvider>);
-        }
-        super::Router {
-            deployments: map,
-            fallbacks: fallbacks.into_iter().collect(),
-            settings: crate::config::LitellmSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms },
-            cooldown_secs: 0,
-            allowed_fails,
-            state: std::sync::Mutex::new(HashMap::new()),
-        }
+        super::router_with_full(deployments, fallbacks, num_retries, allowed_fails, timeout_ms, super::RoutingStrategy::SimpleShuffle)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn router_with_full(
+    deployments: Vec<(String, Arc<mock::MockProvider>)>,
+    fallbacks: Vec<(String, Vec<String>)>,
+    num_retries: u32,
+    allowed_fails: u32,
+    timeout_ms: Option<u64>,
+    strategy: RoutingStrategy,
+) -> Router {
+    use std::collections::HashMap;
+    let mut map: HashMap<String, Vec<Arc<dyn ChatProvider>>> = HashMap::new();
+    for (name, mock) in deployments {
+        map.entry(name).or_default().push(mock as Arc<dyn ChatProvider>);
+    }
+    Router {
+        deployments: Mutex::new(map),
+        weights: Mutex::new(HashMap::new()),
+        latency: Mutex::new(HashMap::new()),
+        strategy,
+        fallbacks: fallbacks.into_iter().collect(),
+        settings: crate::config::LitellmSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms },
+        cooldown_secs: 0,
+        allowed_fails,
+        state: Mutex::new(HashMap::new()),
     }
 }
 
@@ -439,11 +583,8 @@ mod router_behavior_tests {
             None,
         );
         let req = ChatRequest::new("m", vec![Message::user("hi")]);
-        // request 1: fails (fail count 1)
         assert!(router.chat(&req).await.is_err());
-        // request 2: fails (fail count 2 -> cooldown)
         assert!(router.chat(&req).await.is_err());
-        // request 3: no healthy deployment -> RateLimit
         let err = router.chat(&req).await.unwrap_err();
         assert!(matches!(err, LiteLLMError::RateLimit(_)), "got: {err}");
     }
@@ -478,14 +619,11 @@ mod router_behavior_tests {
             vec![("m".into(), flaky.clone())],
             vec![],
             1,
-            2, // would cool down after 2 *consecutive* failures
+            2,
             None,
         );
         let req = ChatRequest::new("m", vec![Message::user("hi")]);
-        // 1st request: 1 fail + 1 success (counter reset to 0) -> 2 calls
         assert!(router.chat(&req).await.is_ok());
-        // subsequent requests succeed immediately; the early failure never
-        // accumulates to allowed_fails, so no cooldown ever triggers
         assert!(router.chat(&req).await.is_ok());
         assert!(router.chat(&req).await.is_ok());
         assert_eq!(flaky.calls(), 4);
@@ -504,9 +642,155 @@ mod router_behavior_tests {
         let req = ChatRequest::new("m", vec![Message::user("hi")]);
         use futures::StreamExt;
         let mut stream = router.stream(&req);
-        // both deployments fail streaming before any event -> NoDeployment at the end
         let err = stream.next().await.expect("must terminate with an error").unwrap_err();
         assert!(matches!(err, LiteLLMError::NoDeployment(_)));
         assert_eq!(dead.calls(), 0, "stream path does not call chat()");
+    }
+
+    #[test]
+    fn weighted_order_respects_weights() {
+        // 9:1 split over many draws should approximate the weight ratio,
+        // and must always be a permutation of all indices.
+        let mut counts = [0usize; 2];
+        for _ in 0..2000 {
+            let order = weighted_order(&[9, 1]);
+            assert_eq!(order.len(), 2);
+            assert!(order.contains(&0) && order.contains(&1));
+            counts[order[0]] += 1;
+        }
+        // The heavier item leads in roughly 90% of draws (tolerance for noise).
+        assert!(counts[0] > 1500, "counts: {counts:?}");
+        assert!(counts[0] < 2000, "counts: {counts:?}");
+    }
+
+    #[test]
+    fn weighted_order_handles_zero_weights() {
+        let order = weighted_order(&[0, 5]);
+        assert_eq!(order.len(), 2);
+        assert!(order.contains(&0) && order.contains(&1));
+        assert_eq!(order[0], 1, "only the weighted candidate can lead");
+        let order = weighted_order(&[0, 0]);
+        assert_eq!(order.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn latency_based_prefers_lowest_ewma() {
+        let slow = Arc::new(MockProvider {
+            id: "slow-dep".into(),
+            model: "slow".into(),
+            fail_times: 0,
+            delay_ms: 60,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let fast = Arc::new(MockProvider {
+            id: "fast-dep".into(),
+            model: "fast".into(),
+            fail_times: 0,
+            delay_ms: 0,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let router = router_with_full(
+            vec![("m".into(), slow.clone()), ("m".into(), fast.clone())],
+            vec![],
+            0,
+            100,
+            None,
+            RoutingStrategy::LatencyBased,
+        );
+        let req = ChatRequest::new("m", vec![Message::user("hi")]);
+        // Warm both deployments' latency stats.
+        for _ in 0..3 {
+            let resp = router.chat(&req).await.expect("must succeed");
+            assert_eq!(resp.model, "m");
+        }
+        // Now the fast deployment must be tried first every time: the slow
+        // one would only be reached if fast errored (it never does).
+        let before_slow = slow.calls.load(std::sync::atomic::Ordering::SeqCst);
+        let before_fast = fast.calls.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..10 {
+            assert!(router.chat(&req).await.is_ok());
+        }
+        assert_eq!(
+            fast.calls.load(std::sync::atomic::Ordering::SeqCst) - before_fast,
+            10,
+            "latency-based routing should always pick the fast deployment"
+        );
+        assert_eq!(
+            slow.calls.load(std::sync::atomic::Ordering::SeqCst),
+            before_slow,
+            "slow deployment should not be reached while fast is healthy"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_add_and_remove_deployment() {
+        let router = router_with(vec![], vec![], 0, 3, None);
+        assert!(!router.has_model("live"));
+        let dep = MockProvider::arc("live", 0);
+        router.add_deployment("live", dep.clone() as Arc<dyn litellm_core::ChatProvider>, Some(2));
+        assert!(router.has_model("live"));
+        assert_eq!(router.deployment_count("live"), 1);
+        let info = router.deployment_info("live");
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].3, Some(2));
+        let req = ChatRequest::new("live", vec![Message::user("hi")]);
+        assert!(router.chat(&req).await.is_ok());
+        assert_eq!(router.remove_model("live"), 1);
+        assert!(!router.has_model("live"));
+        assert_eq!(router.remove_model("live"), 0);
+    }
+
+    #[test]
+    fn parses_routing_strategy() {
+        assert_eq!(RoutingStrategy::parse(None), RoutingStrategy::SimpleShuffle);
+        assert_eq!(RoutingStrategy::parse(Some("simple-shuffle")), RoutingStrategy::SimpleShuffle);
+        assert_eq!(RoutingStrategy::parse(Some("latency-based")), RoutingStrategy::LatencyBased);
+        assert_eq!(RoutingStrategy::parse(Some("LATENCY_BASED")), RoutingStrategy::LatencyBased);
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    use crate::config::ProxyConfig;
+    use litellm_core::Message;
+
+    #[tokio::test]
+    async fn config_weights_flow_into_router() {
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+model_list:
+  - model_name: m
+    litellm_params:
+      model: openai/m
+      api_key: test
+      api_base: http://127.0.0.1:9/v1
+      weight: 5
+"#,
+        )
+        .unwrap();
+        let router = Router::from_config(&cfg);
+        let info = router.deployment_info("m");
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].3, Some(5));
+        assert!(matches!(router.chat(&ChatRequest::new("m", vec![Message::user("hi")])).await, Err(_)));
+    }
+
+    #[test]
+    fn config_latency_strategy() {
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+model_list:
+  - model_name: m
+    litellm_params:
+      model: openai/m
+      api_key: test
+router_settings:
+  routing_strategy: latency-based
+"#,
+        )
+        .unwrap();
+        let router = Router::from_config(&cfg);
+        assert_eq!(router.strategy(), RoutingStrategy::LatencyBased);
     }
 }

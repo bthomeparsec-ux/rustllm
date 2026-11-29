@@ -46,6 +46,10 @@ fn default_base(provider: &str) -> String {
     match provider {
         "anthropic" | "claude" => "https://api.anthropic.com/v1".into(),
         "gemini" => "https://generativelanguage.googleapis.com/v1beta".into(),
+        "mistral" => "https://api.mistral.ai/v1".into(),
+        "deepseek" => "https://api.deepseek.com/v1".into(),
+        "groq" => "https://api.groq.com/openai/v1".into(),
+        "together" => "https://api.together.xyz/v1".into(),
         _ => match std::env::var("OPENAI_BASE_URL") {
             Ok(b) if !b.is_empty() => b,
             _ => "https://api.openai.com/v1".into(),
@@ -64,6 +68,23 @@ mod tests {
         let p = from_model_string("gpt-4o", None, "k");
         assert_eq!(p.provider(), "openai");
         let p = from_model_string("openai/foo@http://localhost:8000/v1", None, "k");
+        assert_eq!(p.provider(), "openai");
+    }
+
+    #[test]
+    fn openai_compatible_tags_use_their_default_bases() {
+        // These providers are OpenAI-compatible; the tag only selects the
+        // default base URL. api_base override still wins.
+        assert_eq!(from_model_string("mistral/mistral-large-latest", None, "k").provider(), "openai");
+        assert_eq!(from_model_string("deepseek/deepseek-chat", None, "k").provider(), "openai");
+        assert_eq!(from_model_string("groq/llama-3.1-8b-instant", None, "k").provider(), "openai");
+        let p = from_model_string("mistral/m@http://127.0.0.1:9/v1", None, "k");
+        assert_eq!(p.model(), "m");
+    }
+
+    #[test]
+    fn api_base_override_beats_tag_default() {
+        let p = from_model_string("mistral/m", Some("http://127.0.0.1:9/v1"), "k");
         assert_eq!(p.provider(), "openai");
     }
 }
