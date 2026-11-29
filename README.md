@@ -1,0 +1,52 @@
+# rustllm
+
+A Rust rewrite of the core of [BerriAI/litellm](https://github.com/BerriAI/litellm): an OpenAI-compatible LLM gateway with a provider SDK, intelligent routing, and virtual-key budget management. Fast startup, single static binary, no Python runtime.
+
+## Quick start
+
+```bash
+cargo build --release
+export OPENAI_API_KEY=sk-...
+cargo run --release -p server -- --config config.yaml --port 4000
+
+curl http://127.0.0.1:4000/v1/chat/completions \
+  -H "Authorization: Bearer sk-master-1234" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "gpt-4o", "messages": [{"role": "user", "content": "hello"}]}'
+```
+
+## Features
+
+- **OpenAI-compatible API**: `/v1/chat/completions` (streaming SSE + non-streaming), `/v1/embeddings`, `/v1/models`, `/health/*`
+- **Providers**: OpenAI + any OpenAI-compatible base (vLLM, Ollama, Groq, ...), Azure OpenAI, Anthropic (full tool-call translation), Gemini
+- **Routing**: multiple deployments per model, fallbacks, retries, timeouts, per-deployment cooldowns
+- **Virtual keys**: model allowlists, USD budgets, RPM limits, spend tracking, key blocking
+- **Pricing**: the full litellm `model_prices_and_context_window.json` catalog embedded — per-request cost accounting
+- **Offline test suite**: 20+ unit tests + 5 end-to-end tests against in-process mock upstreams
+
+## Documentation
+
+- [Getting started](docs/getting-started.md)
+- [Architecture](docs/architecture.md)
+- [Configuration](docs/configuration.md)
+- [API reference](docs/api-reference.md)
+- [Providers](docs/providers.md)
+- [Router](docs/router.md)
+- [Keys & budgets](docs/keys-and-budgets.md)
+- [Testing strategy](docs/testing.md)
+- [Roadmap (part-by-part plan)](docs/roadmap.md)
+
+## Layout
+
+```
+crates/
+├── litellm-core       # types, errors, pricing catalog
+├── litellm-providers  # OpenAI/Azure, Anthropic, Gemini adapters + SSE
+├── litellm-router     # config.yaml, deployments, fallbacks, cooldowns
+├── litellm-proxy      # axum server: auth, budgets, spend, endpoints
+└── server             # litellm-proxy binary
+```
+
+## License
+
+MIT, same as litellm.
