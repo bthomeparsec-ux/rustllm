@@ -56,8 +56,18 @@ jobs:
         if: github.event_name == 'push'
         run: |
           TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          # minimal config without a master key so the env var takes over
+          cat > smoke-config.yaml <<'CFG'
+          model_list:
+            - model_name: smoke-model
+              rustllm_params:
+                model: openai/gpt-4o
+                api_key: dummy
+          CFG
           docker run -d --name smoke -p 4000:4000 \
-            -e RUSTLLM_MASTER_KEY=sk-ci-smoke "$TAG"
+            -e RUSTLLM_MASTER_KEY=sk-ci-smoke \
+            -v "$(pwd)/smoke-config.yaml:/app/config.yaml:ro" \
+            "$TAG"
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:4000/health/liveliness; then break; fi
             sleep 1
@@ -69,3 +79,4 @@ jobs:
           echo "authed /v1/models -> $REQ"
           [ "$REQ" = "200" ] || { echo "auth check failed"; docker logs smoke; exit 1; }
           docker rm -f smoke
+          rm smoke-config.yaml
