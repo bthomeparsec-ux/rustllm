@@ -257,3 +257,103 @@ async fn e2e_models_and_health() {
     let (status, _, _) = call(&app, "GET", "/does/not/exist", "", None).await;
     assert_eq!(status, 404);
 }
+
+#[tokio::test]
+async fn e2e_model_management_admin_endpoints() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // /model/info is master-only
+    let (status, _, _) = call(&app, "GET", "/model/info", "", None).await;
+    assert_eq!(status, 401);
+    let (status, body, _) = call(&app, "GET", "/model/info", "sk-master-test", None).await;
+    assert_eq!(status, 200);
+    assert!(body.to_string().contains("gpt-4o"));
+    assert!(body.to_string().contains("streaming-model"));
+    assert!(body.to_string().contains("deployments"));
+
+    // add a runtime model pointing at the mock upstream
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/model/new",
+        "sk-master-test",
+        Some(json!({
+            "model_name": "runtime-model",
+            "litellm_params": {
+                "model": "openai/runtime-model",
+                "api_base": upstream,
+                "api_key": "test-key",
+                "weight": 3
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+
+    // the new model is usable immediately
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "runtime-model", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["model"], "runtime-model");
+    assert!(body.to_string().contains("Hello from mock"));
+
+    // /model/new is master-only
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/model/new",
+        "sk-wrong",
+        Some(json!({"model_name": "x", "litellm_params": {"model": "openai/x"}})),
+    )
+    .await;
+    assert_eq!(status, 401);
+
+    // delete it; further chats 404
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/model/delete",
+        "sk-master-test",
+        Some(json!({"model": "runtime-model"})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["deleted"], 1);
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "runtime-model", "messages": []})),
+    )
+    .await;
+    assert_eq!(status, 404, "body: {body}");
+
+    // deleting a missing model -> 404; malformed body -> 400
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/model/delete",
+        "sk-master-test",
+        Some(json!({"model": "nope"})),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/model/new",
+        "sk-master-test",
+        Some(json!({"litellm_params": {"model": "openai/x"}})),
+    )
+    .await;
+    assert_eq!(status, 400);
+}

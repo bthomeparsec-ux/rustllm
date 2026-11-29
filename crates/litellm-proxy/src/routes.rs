@@ -361,6 +361,95 @@ async fn global_spend(
     .into_response()
 }
 
+async fn model_info(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let models: Vec<Value> = state
+        .router
+        .model_names()
+        .into_iter()
+        .map(|name| {
+            let deployments: Vec<Value> = state
+                .router
+                .deployment_info(&name)
+                .into_iter()
+                .map(|(id, model, provider, weight)| {
+                    json!({
+                        "deployment_id": id,
+                        "model": model,
+                        "provider": provider,
+                        "weight": weight.unwrap_or(1),
+                    })
+                })
+                .collect();
+            json!({"model_name": name, "deployments": deployments})
+        })
+        .collect();
+    Json(json!({"models": models})).into_response()
+}
+
+async fn model_new(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let cfg: litellm_router::ModelDeploymentConfig = match serde_json::from_value(body) {
+        Ok(c) => c,
+        Err(e) => return error_response(&LiteLLMError::BadRequest(format!("bad model config: {e}"))),
+    };
+    let key = cfg.litellm_params.resolve_key();
+    let provider = litellm_router::construct_provider(
+        &cfg.litellm_params.model,
+        cfg.litellm_params.api_base.as_deref(),
+        &key,
+        &cfg.litellm_params.extra,
+    );
+    let weight = cfg
+        .litellm_params
+        .extra
+        .get("weight")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    state
+        .router
+        .add_deployment(&cfg.model_name, provider, weight);
+    Json(json!({"model_name": cfg.model_name, "added": true})).into_response()
+}
+
+async fn model_delete(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let Some(model) = body["model"].as_str() else {
+        return error_response(&LiteLLMError::BadRequest("missing field: model".into()));
+    };
+    let removed = state.router.remove_model(model);
+    if removed == 0 {
+        return error_response(&LiteLLMError::NotFound(format!("model `{model}` not found")));
+    }
+    Json(json!({"model_name": model, "deleted": removed})).into_response()
+}
+
 async fn block_key(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -393,6 +482,9 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/health/liveliness", get(health_liveliness))
         .route("/health/readiness", get(health_readiness))
         .route("/key/generate", post(key_generate))
+        .route("/model/info", get(model_info))
+        .route("/model/new", post(model_new))
+        .route("/model/delete", post(model_delete))
         .route("/key/info", get(key_info))
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))
