@@ -1,0 +1,11 @@
+model_list:
+  - model_name: bench-model
+    litellm_params:
+      model: openai/bench-model
+      api_base: http://127.0.0.1:9400/v1
+      api_key: bench-dummy
+litellm_settings:
+  num_retries: 0
+  request_timeout_ms: 30000
+general_settings:
+  master_key: sk-bench-master

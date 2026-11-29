@@ -40,6 +40,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 - [Router](docs/router.md)
 - [Keys & budgets](docs/keys-and-budgets.md)
 - [Testing strategy](docs/testing.md)
+- [Benchmarks vs litellm](docs/benchmarks.md) (~86x throughput, ~119x p50 latency, 71x faster cold start, 140x less memory)
 - [Codebase graph & coverage](docs/codebase-graph.md)
 - [Roadmap (part-by-part plan)](docs/roadmap.md)
 
