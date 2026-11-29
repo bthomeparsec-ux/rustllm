@@ -287,7 +287,7 @@ async fn e2e_models_and_health() {
     let state = make_state(&upstream).await;
     let app = build_app(state);
 
-    let (status, _, body) = call(&app, "GET", "/v1/models", "", None).await;
+    let (status, _, body) = call(&app, "GET", "/v1/models", "sk-master-test", None).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.to_string().contains("gpt-4o"));
 
@@ -724,8 +724,8 @@ async fn e2e_metrics_endpoint() {
     let state = make_state(&upstream).await;
     let app = build_app(state.clone());
 
-    // public endpoint, prometheus text format
-    let (status, _, body) = call(&app, "GET", "/metrics", "", None).await;
+    // requires auth (any valid key), prometheus text format
+    let (status, _, body) = call(&app, "GET", "/metrics", "sk-master-test", None).await;
     assert_eq!(status, 200);
     assert_eq!(body, "");
 
@@ -747,7 +747,7 @@ async fn e2e_metrics_endpoint() {
     )
     .await;
 
-    let (status, _, body) = call(&app, "GET", "/metrics", "", None).await;
+    let (status, _, body) = call(&app, "GET", "/metrics", "sk-master-test", None).await;
     assert_eq!(status, 200);
     assert!(
         body.contains("rustllm_requests_total{status=\"200\",model=\"gpt-4o\"} 1"),
@@ -814,7 +814,7 @@ async fn e2e_legacy_completions() {
     assert_eq!(body["choices"][0]["text"], "legacy reply");
     let (_, spend, _) = call(&app, "GET", "/global/spend", "sk-master-test", None).await;
     assert!(spend["total_requests"].as_u64().unwrap() >= 1);
-    let (_, _, metrics) = call(&app, "GET", "/metrics", "", None).await;
+    let (_, _, metrics) = call(&app, "GET", "/metrics", "sk-master-test", None).await;
     assert!(metrics.contains("rustllm_requests_total{status=\"200\",model=\"gpt-4o\"}"), "metrics: {metrics}");
 }
 
@@ -935,7 +935,7 @@ async fn e2e_guardrail_banned_words() {
     assert_eq!(status, 400);
 
     // blocked requests are counted in metrics
-    let (_, _, metrics) = call(&app, "GET", "/metrics", "", None).await;
+    let (_, _, metrics) = call(&app, "GET", "/metrics", "sk-master-test", None).await;
     assert!(metrics.contains("rustllm_guardrail_blocks_total 3"), "metrics: {metrics}");
     assert!(metrics.contains("rustllm_requests_total{status=\"400\",model=\"gpt-4o\"} 3"), "metrics: {metrics}");
 }
@@ -1017,4 +1017,81 @@ async fn e2e_teams() {
     let (_, body, _) = call(&app, "GET", "/team/spend", "sk-master-test", None).await;
     let teams = body["teams"].as_array().unwrap().clone();
     assert_eq!(teams.len(), 1, "blue emptied by reassignment: {body}");
+}
+
+#[tokio::test]
+async fn e2e_unauthenticated_endpoints_rejected() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (status, _, _) = call(&app, "GET", "/v1/models", "", None).await;
+    assert_eq!(status, 401, "models list must require auth");
+
+    let (status, _, _) = call(&app, "GET", "/metrics", "", None).await;
+    assert_eq!(status, 401, "metrics must require auth");
+
+    let (status, _, _) = call(&app, "GET", "/metrics", "sk-bogus-key", None).await;
+    assert_eq!(status, 401, "unknown key must not reach metrics");
+
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        "/v1/models",
+        "sk-wrong",
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "wrong key must not list models");
+}
+
+#[tokio::test]
+async fn e2e_model_scoped_key_sees_only_allowed_models() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (_, _, gen) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "scoped", "models": ["gpt-4o"]})),
+    )
+    .await;
+    let gen: Value = serde_json::from_str(&gen).unwrap();
+    let vk_key = gen["key"].as_str().unwrap().to_string();
+
+    let (status, _, body) = call(&app, "GET", "/v1/models", &vk_key, None).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"gpt-4o"));
+    assert!(
+        ids.iter().all(|id| *id == "gpt-4o"),
+        "scoped key must only see allowed models, saw {ids:?}"
+    );
+}
+
+#[test]
+fn key_store_json_file_is_private() {
+    let dir = std::env::temp_dir().join(format!("rustllm-perm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("keys.json");
+    use litellm_proxy::persist::PersistenceBackend;
+    let backend = litellm_proxy::persist::JsonFileBackend::new(&path);
+    let snap = litellm_proxy::persist::PersistedState::default();
+    backend.save(&snap).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "key store must be 0600, got {mode:o}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

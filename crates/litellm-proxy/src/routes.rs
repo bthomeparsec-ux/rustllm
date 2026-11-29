@@ -353,10 +353,27 @@ async fn embeddings(
     }
 }
 
-async fn list_models(State(state): State<SharedState>) -> Response {
-    let data: Vec<Value> = state
-        .router
-        .model_names()
+async fn list_models(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key)
+        && state.keys.authenticate_any(&api_key).is_err()
+    {
+        return auth_error(Some(&api_key));
+    }
+    let mut names = state.router.model_names();
+    if let Some(vk) = state.keys.get(&api_key) {
+        if let Some(models) = &vk.models {
+            if !models.is_empty() {
+                names.retain(|n| models.iter().any(|m| n == m || n.starts_with(m)));
+            }
+        }
+    }
+    let data: Vec<Value> = names
         .into_iter()
         .map(|id| json!({"id": id, "object": "model", "owned_by": "litellm-rs"}))
         .collect();
@@ -685,7 +702,16 @@ async fn spend_logs(
     Json(json!({"logs": logs, "count": logs.len()})).into_response()
 }
 
-async fn metrics_endpoint(State(state): State<SharedState>) -> Response {
+async fn metrics_endpoint(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if state.keys.authenticate_any(&api_key).is_err() {
+        return auth_error(Some(&api_key));
+    }
     let body = state.metrics.render();
     (
         [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")],

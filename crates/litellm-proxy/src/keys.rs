@@ -53,7 +53,10 @@ impl KeyStore {
     }
 
     pub fn is_master(&self, key: &str) -> bool {
-        self.master_key.as_deref() == Some(key)
+        self.master_key
+            .as_deref()
+            .map(|mk| constant_time_eq(mk.as_bytes(), key.as_bytes()))
+            .unwrap_or(false)
     }
 
     pub fn generate(
@@ -88,6 +91,24 @@ impl KeyStore {
         };
         self.keys.lock().unwrap().insert(key, vk.clone());
         vk
+    }
+
+    /// Validate a bearer token without model scoping (for model-listing and
+    /// metrics endpoints). Master keys and unscoped virtual keys pass.
+    pub fn authenticate_any(&self, key: &str) -> Result<(), KeyError> {
+        if self.is_master(key) {
+            return Ok(());
+        }
+        let vk = self.get(key).ok_or(KeyError::Unauthorized)?;
+        if vk.blocked {
+            return Err(KeyError::Blocked);
+        }
+        if let Some(exp) = vk.expires_at {
+            if litellm_core::now_secs() > exp {
+                return Err(KeyError::Expired);
+            }
+        }
+        Ok(())
     }
 
     pub fn get(&self, key: &str) -> Option<VirtualKey> {
@@ -322,6 +343,16 @@ pub struct PersistedSpend {
     pub total_spend: f64,
     pub total_requests: u64,
     pub total_tokens: u64,
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 fn random_hex(n: usize) -> String {

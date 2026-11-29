@@ -41,6 +41,11 @@ impl PersistenceBackend for JsonFileBackend {
         let json = serde_json::to_string_pretty(snapshot)?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, json).map_err(LiteLLMError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
         std::fs::rename(&tmp, &self.path).map_err(LiteLLMError::Io)?;
         Ok(())
     }
@@ -98,6 +103,14 @@ impl SqliteBackend {
             return Err(LiteLLMError::Config(
                 "sqlite database_url must point to a file path".into(),
             ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(0o600),
+            );
         }
         let conn = rusqlite::Connection::open(path).map_err(sql_err)?;
         conn.execute_batch(SQLITE_SCHEMA).map_err(sql_err)?;

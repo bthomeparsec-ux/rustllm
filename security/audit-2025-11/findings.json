@@ -1,0 +1,244 @@
+[
+  {
+    "verdict": "confirmed",
+    "fingerprint": "rustllm.keystore.plaintext.worldreadable",
+    "title": "Key store file written world-readable with plaintext key material",
+    "description": "When general_settings.key_store_path (or a sqlite database_url) is configured, the proxy writes virtual API keys and the full persisted state to disk with default permissions (0644), exposing plaintext bearer credentials to every local user and process.",
+    "root_cause": "JsonFileBackend::save and SqliteBackend::open in crates/litellm-proxy/src/persist.rs create files with the process umask default and never restrict the mode.",
+    "intended_behavior": "Files containing plaintext credentials must be created with owner-only permissions (0600).",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "crates/litellm-proxy/src/persist.rs",
+        "line": 40,
+        "scope": "JsonFileBackend::save",
+        "description": "persist_if_configured serializes the state (including plaintext virtual keys) after requests."
+      },
+      {
+        "kind": "propagation",
+        "file": "crates/litellm-proxy/src/persist.rs",
+        "line": 43,
+        "scope": "JsonFileBackend::save",
+        "description": "Snapshot JSON is written to a temp file using std::fs::write, which applies the process umask (typically 0644)."
+      },
+      {
+        "kind": "sink",
+        "file": "crates/litellm-proxy/src/persist.rs",
+        "line": 44,
+        "scope": "JsonFileBackend::save",
+        "description": "The file is renamed into the configured key_store_path with world-readable permissions."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/src/persist.rs",
+        "line": 46,
+        "description": "Fix: the temp file is chmod 0600 before the atomic rename; SQLite path is chmod 0600 before opening."
+      },
+      {
+        "file": "crates/litellm-proxy/tests/e2e.rs",
+        "line": 1074,
+        "description": "Regression test asserts the persisted key file mode is 0600."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "key_store_path or a file-backed sqlite database_url is configured, and the host has other local users or processes."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Unprivileged local user on a multi-user host where the proxy runs.",
+      "payloads": [
+        "cat /path/to/key_store.json (pre-fix mode 0644)"
+      ],
+      "instructions": [
+        "Configure general_settings.key_store_path and generate a virtual key.",
+        "Trigger any chat completion so persistence writes the file.",
+        "Read ls -l output: pre-fix the file is 0644 and contains the full sk- keys in plaintext."
+      ],
+      "observed_result": "Pre-fix: file mode 644 with plaintext sk- keys (verified in sandbox). Post-fix: file mode 600."
+    },
+    "remediation": {
+      "strategy": "Restrict file modes to owner-only at creation time on Unix.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-proxy/src/persist.rs",
+          "fixed_code": "Both backends now set Permissions::from_mode(0o600) (cfg(unix)) before writing/creating the store."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires local code execution or a file read primitive on the same host."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Plaintext virtual keys allow full proxy access up to each key's budget and model scope."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "File mode observed directly in the sandbox before and after the fix."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "rustllm.masterkey.timing.unsafe.compare",
+    "title": "Master key compared with non-constant-time equality",
+    "description": "KeyStore::is_master compared the master key with a plain string equality (==), enabling a theoretical timing side channel on a secret used for full administrative access.",
+    "root_cause": "crates/litellm-proxy/src/keys.rs used self.master_key.as_deref() == Some(key), which short-circuits on the first differing byte.",
+    "intended_behavior": "Secret comparisons must run in constant time regardless of where the first difference occurs.",
+    "trace": [
+      {
+        "kind": "sink",
+        "file": "crates/litellm-proxy/src/keys.rs",
+        "line": 55,
+        "scope": "KeyStore::is_master",
+        "description": "Plain equality on the master key secret, reachable from every authenticated route."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/src/keys.rs",
+        "line": 348,
+        "description": "Fix: constant_time_eq compares lengths up front and folds a bitwise XOR accumulator over all bytes; is_master now uses it."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "timing_dependency",
+        "description": "Requires a remote attacker able to make repeated requests and measure response timing with high precision over many attempts; a known hard attack in practice."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Remote client brute-forcing the master key one character at a time via timing measurements.",
+      "payloads": [
+        "Authorization: Bearer sk-guess-with-increasing-common-prefixes"
+      ],
+      "instructions": [
+        "Send requests with candidate keys sharing progressively longer prefixes with the real master key.",
+        "Measure per-byte timing differences of the early-exit comparison.",
+        "Practical exploitability is low: network jitter typically dominates, which is why severity is informational."
+      ],
+      "observed_result": "Comparison now folds over the full key length; no early-exit path exists."
+    },
+    "remediation": {
+      "strategy": "Use a constant-time comparison for all secret equality checks.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-proxy/src/keys.rs",
+          "fixed_code": "Added constant_time_eq (XOR-fold over all bytes) and switched is_master to use it."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Remote timing attacks over HTTP are extremely noisy; no amplification path identified."
+      },
+      "impact": {
+        "score": "critical",
+        "reason": "The master key grants full administrative access including key generation and spend visibility."
+      },
+      "overall_severity": "informational"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Source inspection confirmed the early-exit comparison; the fix is a direct source-level replacement."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "rustllm.unauth.models.metrics.disclosure",
+    "title": "Unauthenticated model list and metrics endpoints leak deployment internals",
+    "description": "GET /v1/models and GET /metrics required no authentication, so any network-reachable client could enumerate every configured model name (including provider-identifying names like vertex/gemini-...) and read traffic counters, per-model spend, token counts, and guardrail-block counts.",
+    "root_cause": "The list_models and metrics_endpoint handlers in crates/litellm-proxy/src/routes.rs did not extract or validate a bearer token, unlike every other data route in the file.",
+    "intended_behavior": "Both endpoints must reject requests without a valid master or virtual key, and model-scoped virtual keys must only see the models their key allows.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 767,
+        "scope": "build_app",
+        "description": "GET /v1/models and GET /metrics are mounted without any auth middleware or extractor."
+      },
+      {
+        "kind": "propagation",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 356,
+        "scope": "list_models",
+        "description": "Handler reads state and returns the full configured model list without checking the Authorization header."
+      },
+      {
+        "kind": "sink",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 705,
+        "scope": "metrics_endpoint",
+        "description": "Handler renders the Prometheus registry (model names, rps, spend) to the unauthenticated caller."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 360,
+        "description": "Fix: list_models now extracts the bearer token and returns 401 via authenticate_any unless a valid key is presented; scoped keys get a filtered model list."
+      },
+      {
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 710,
+        "description": "Fix: metrics_endpoint now returns 401 without a valid key."
+      },
+      {
+        "file": "crates/litellm-proxy/tests/e2e.rs",
+        "line": 1024,
+        "description": "Regression tests assert 401 for unauthenticated /v1/models and /metrics and scoping for restricted keys."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "The proxy port is reachable by the attacker; no other privilege required."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated client on the network segment that can reach the proxy port.",
+      "payloads": [
+        "GET /v1/models HTTP/1.1 (no Authorization header)",
+        "GET /metrics HTTP/1.1 (no Authorization header)"
+      ],
+      "instructions": [
+        "Start the proxy with any config exposing a model_list.",
+        "Issue a plain GET /v1/models and GET /metrics with no credentials.",
+        "Pre-fix, both return HTTP 200 with full model names and traffic counters."
+      ],
+      "observed_result": "Pre-fix: both endpoints returned 200 unauthenticated (verified in sandbox). Post-fix: both return 401 without a valid key and 200 with the master key."
+    },
+    "remediation": {
+      "strategy": "Require authentication on both endpoints; scope the model list to the key's allowed models.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-proxy/src/routes.rs",
+          "fixed_code": "list_models and metrics_endpoint now validate the bearer token via KeyStore::authenticate_any; list_models filters names against the virtual key's models allowlist."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "No authentication or user interaction required; any client that can reach the port is affected."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "Information disclosure only: model inventory, request volumes, and spend totals; no direct data manipulation."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Reproduced directly against a running instance both before and after the fix."
+    }
+  }
+]
