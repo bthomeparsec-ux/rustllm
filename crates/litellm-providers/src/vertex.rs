@@ -94,7 +94,7 @@ impl Deployment for VertexProvider {
 impl ChatProvider for VertexProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
         let body = crate::gemini::translate_request(req)?;
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(self.method_url("generateContent", false))
             .bearer_auth(&self.access_token)
@@ -126,7 +126,7 @@ impl ChatProvider for VertexProvider {
         let id = gen_id("chatcmpl-vertex");
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client
                 .post(url)
                 .bearer_auth(&token)

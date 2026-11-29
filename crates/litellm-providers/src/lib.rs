@@ -1,3 +1,18 @@
+/// Shared, tuned HTTP client: one connection pool for the whole process.
+/// Creating a client per request (the naive pattern) pays TCP + TLS setup
+/// on every call and defeats keep-alive pooling.
+pub fn shared_client() -> &'static reqwest::Client {
+    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .pool_max_idle_per_host(64)
+            .tcp_nodelay(true)
+            .build()
+            .expect("reqwest client builds")
+    });
+    &CLIENT
+}
+
 pub mod anthropic;
 pub mod bedrock;
 pub mod cohere;

@@ -150,7 +150,7 @@ fn map_upstream(err: reqwest::Error, status_hint: Option<reqwest::StatusCode>) -
 #[async_trait]
 impl ChatProvider for OpenAiProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(self.chat_url())
             .headers(self.auth_headers())
@@ -175,7 +175,7 @@ impl ChatProvider for OpenAiProvider {
         body["stream_options"] = json!({"include_usage": true});
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client.post(&url).headers(headers).json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -233,7 +233,7 @@ impl ChatProvider for OpenAiProvider {
         };
         b.insert("model".into(), json!(self.model));
         let url = format!("{}/completions", self.api_base);
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(url)
             .headers(self.auth_headers())
@@ -251,7 +251,7 @@ impl ChatProvider for OpenAiProvider {
 
     async fn passthrough(&self, path: &str, body: Value) -> Result<Value> {
         let url = format!("{}/{path}", self.api_base);
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(url)
             .headers(self.auth_headers())
@@ -268,7 +268,7 @@ impl ChatProvider for OpenAiProvider {
     }
 
     async fn embeddings(&self, req: &EmbeddingRequest) -> Result<EmbeddingResponse> {
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let mut body = Map::new();
         body.insert("model".into(), json!(self.model));
         body.insert("input".into(), req.input.clone());

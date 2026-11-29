@@ -160,7 +160,7 @@ impl Deployment for GeminiProvider {
 #[async_trait]
 impl ChatProvider for GeminiProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(self.url("generateContent"))
             .json(&self.to_gemini(req)?)
@@ -186,7 +186,7 @@ impl ChatProvider for GeminiProvider {
         let id = gen_id("chatcmpl-gemini");
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client.post(&url).json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {

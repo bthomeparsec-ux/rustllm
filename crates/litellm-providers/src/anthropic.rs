@@ -208,7 +208,7 @@ impl ChatProvider for AnthropicProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
         let mut body = self.to_anthropic(req)?;
         body["stream"] = json!(false);
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(format!("{}/messages", self.api_base))
             .headers(self.headers())
@@ -239,7 +239,7 @@ impl ChatProvider for AnthropicProvider {
         let id = gen_id("chatcmpl-anthropic");
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client.post(&url).headers(headers).json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {

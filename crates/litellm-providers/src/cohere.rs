@@ -216,7 +216,7 @@ impl ChatProvider for CohereProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
         let mut body = self.to_cohere(req)?;
         body["stream"] = json!(false);
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(format!("{}/chat", self.api_base))
             .bearer_auth(&self.api_key)
@@ -247,7 +247,7 @@ impl ChatProvider for CohereProvider {
         let id = gen_id("chatcmpl-cohere");
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client.post(&url).bearer_auth(&api_key).json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {

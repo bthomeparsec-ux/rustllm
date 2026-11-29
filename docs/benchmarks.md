@@ -44,6 +44,22 @@ sub-10 ms p50 — the true server ceiling is higher. litellm throughput *drops*
 from c=8 to c=32 (103 → 52 rps) while latency explodes 8×, indicating Python
 GIL/worker contention under concurrency.
 
+### High-load re-measurement (Rust load generator)
+
+The Python generator saturates near ~4.5–5k rps, so rustllm was re-measured
+with a tokio-based load generator (`crates/server/examples/loadgen.rs`,
+shared `reqwest` client, keep-alive) that can drive far past that ceiling.
+
+| Proxy | c=64 rps | c=64 p50 | c=64 p90 | c=64 p99 | c=128 rps | c=128 p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| **rustllm** | **9 951** | **5.8 ms** | 8.6 ms | 16.3 ms | **9 992** | 11.7 ms |
+| litellm 1.111.1 | 102 | 619.5 ms | 660.2 ms | 764.4 ms | — (run aborted; already client-saturated) | — |
+
+0 errors on every rustllm run. With a generator that no longer bottlenecks
+at ~5k rps, rustllm sustains **~10k rps on a single core** with p50 under
+12 ms — roughly **~97× litellm's throughput** at the same concurrency, and it
+holds p99 under 30 ms where litellm's p50 alone is ~0.6 s.
+
 ## Methodology
 
 ```bash

@@ -292,7 +292,7 @@ impl ChatProvider for BedrockProvider {
         let dt = Self::amz_datetime(now_secs());
         let path = format!("/model/{}/converse", self.model);
         let signed = self.sign_post(&path, &payload, &dt);
-        let client = reqwest::Client::new();
+        let client = crate::shared_client().clone();
         let resp = client
             .post(self.url(&signed))
             .header("authorization", &signed.authorization)
@@ -330,7 +330,7 @@ impl ChatProvider for BedrockProvider {
         let id = gen_id("chatcmpl-bedrock");
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(64);
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let client = crate::shared_client().clone();
             let resp = match client
                 .post(url)
                 .header("authorization", auth)
