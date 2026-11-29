@@ -250,6 +250,17 @@ impl ChatProvider for OpenAiProvider {
     }
 
     async fn passthrough(&self, path: &str, body: Value) -> Result<Value> {
+        if path.is_empty()
+            || path.len() > 128
+            || path.contains("..")
+            || !path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(litellm_core::LiteLLMError::BadRequest(
+                "invalid passthrough path".into(),
+            ));
+        }
         let url = format!("{}/{path}", self.api_base);
         let client = crate::shared_client().clone();
         let resp = client

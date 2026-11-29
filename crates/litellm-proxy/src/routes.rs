@@ -129,6 +129,32 @@ pub fn parse_chat_request(body: &Value) -> Result<ChatRequest, LiteLLMError> {
     Ok(req)
 }
 
+/// RPM + parallel-slot + budget preflight shared by every model-invoking
+/// route so limits cannot be bypassed via a secondary endpoint.
+/// Reserves a parallel slot; callers must `finish_parallel` on every path.
+fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> {
+    if let Some(vk) = state.keys.get(api_key) {
+        if let Some(rpm) = vk.rpm_limit {
+            if !state.spend.check_rpm(api_key, rpm) {
+                return Err(key_error_response(&KeyError::RpmExceeded(rpm)));
+            }
+        }
+        if let Some(limit) = vk.max_parallel_requests {
+            if let Err(e) = state.spend.begin_parallel(api_key, limit) {
+                return Err(key_error_response(&e));
+            }
+        }
+    }
+    let spent = state.spend.spend_of(api_key).total_spend;
+    if let Err(e) = state.keys.check_budget(Some(api_key), spent) {
+        if state.keys.get(api_key).is_some() {
+            state.spend.finish_parallel(api_key);
+        }
+        return Err(key_error_response(&e));
+    }
+    Ok(())
+}
+
 async fn chat_completions(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -175,31 +201,11 @@ async fn chat_completions(
         });
         return error_response(&err);
     }
-    if let Some(vk) = state.keys.get(&api_key) {
-        if let Some(rpm) = vk.rpm_limit {
-            if !state.spend.check_rpm(&api_key, rpm) {
-                return key_error_response(&KeyError::RpmExceeded(rpm));
-            }
-        }
-        if let Some(limit) = vk.max_parallel_requests {
-            if let Err(e) = state.spend.begin_parallel(&api_key, limit) {
-                return key_error_response(&e);
-            }
-        }
-    }
-    let spent = state.spend.spend_of(&api_key).total_spend;
-    if let Err(e) = state.keys.check_budget(Some(&api_key), spent) {
-        return key_error_response(&e);
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
     }
 
     if req.stream {
-        if let Some(vk) = state.keys.get(&api_key) {
-            if let Some(limit) = vk.max_parallel_requests {
-                if let Err(e) = state.spend.begin_parallel(&api_key, limit) {
-                    return key_error_response(&e);
-                }
-            }
-        }
         stream_response(state, api_key, req, request_id, started).await
     } else {
         match state.router.chat(&req).await {
@@ -344,12 +350,19 @@ async fn embeddings(
     if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
         return key_error_response(&e);
     }
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
+    }
     match state.router.embeddings(&req).await {
         Ok(resp) => {
             state.spend.record(&api_key, 0.0, resp.usage.total_tokens);
+            state.spend.finish_parallel(&api_key);
             Json(resp).into_response()
         }
-        Err(e) => error_response(&e),
+        Err(e) => {
+            state.spend.finish_parallel(&api_key);
+            error_response(&e)
+        }
     }
 }
 
@@ -514,6 +527,9 @@ async fn legacy_completions(
             "model `{model}` not found; call GET /v1/models to see available models"
         )));
     }
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
+    }
     match state.router.completion(&model, body).await {
         Ok(resp) => {
             let usage = serde_json::from_value::<Usage>(
@@ -527,10 +543,12 @@ async fn legacy_completions(
             state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
             state.spend.record(&api_key, cost, usage.total_tokens);
             crate::persist::persist_if_configured(&state);
+            state.spend.finish_parallel(&api_key);
             Json(resp).into_response()
         }
         Err(e) => {
             state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &model)]);
+            state.spend.finish_parallel(&api_key);
             error_response(&e)
         }
     }
@@ -555,10 +573,46 @@ async fn openai_passthrough(
     } else if state.keys.get(&api_key).is_none() && !state.keys.is_master(&api_key) {
         return auth_error(Some(&api_key));
     }
-    match state.router.passthrough(model.as_deref(), &path, body).await {
-        Ok(resp) => Json(resp).into_response(),
-        Err(e) => error_response(&e),
+    let path = match sanitize_passthrough_path(&path) {
+        Some(p) => p,
+        None => {
+            return error_response(&LiteLLMError::BadRequest(
+                "invalid passthrough path".into(),
+            ))
+        }
+    };
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
     }
+    match state.router.passthrough(model.as_deref(), &path, body).await {
+        Ok(resp) => {
+            state.spend.finish_parallel(&api_key);
+            Json(resp).into_response()
+        }
+        Err(e) => {
+            state.spend.finish_parallel(&api_key);
+            error_response(&e)
+        }
+    }
+}
+
+/// Restrict passthrough path segments to a conservative allowlist so the
+/// path can never escape the provider base URL (no `..`, no slashes, no
+/// percent-encoded or control characters).
+fn sanitize_passthrough_path(path: &str) -> Option<String> {
+    if path.is_empty() || path.len() > 128 {
+        return None;
+    }
+    if !path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    if path.contains("..") {
+        return None;
+    }
+    Some(path.to_string())
 }
 
 async fn model_info(

@@ -1095,3 +1095,147 @@ fn key_store_json_file_is_private() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn e2e_stream_parallel_slot_not_leaked() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (_, _, gen) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "par"})),
+    )
+    .await;
+    let gen: Value = serde_json::from_str(&gen).unwrap();
+    let key = gen["key"].as_str().unwrap().to_string();
+    let (_, _, upd) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"key": key, "max_parallel_requests": 1})),
+    )
+    .await;
+    assert!(serde_json::from_str::<Value>(&upd).is_ok(), "update: {upd}");
+
+    for _ in 0..4 {
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            "/v1/chat/completions",
+            &key,
+            Some(json!({"model": "gpt-4o", "stream": true, "messages": [{"role": "user", "content": "hi"}]})),
+        )
+        .await;
+        assert_eq!(status, 200, "sequential streams must never trip parallel limit");
+    }
+    assert_eq!(state.spend.in_flight(&key), 0, "stream slots must be released");
+}
+
+#[tokio::test]
+async fn e2e_rpm_limit_enforced_on_all_model_routes() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (_, _, gen) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "rpm", "rpm_limit": 1})),
+    )
+    .await;
+    let gen: Value = serde_json::from_str(&gen).unwrap();
+    let key = gen["key"].as_str().unwrap().to_string();
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/completions",
+        &key,
+        Some(json!({"model": "gpt-4o", "prompt": "hi"})),
+    )
+    .await;
+    assert_eq!(status, 200, "first request within rpm limit");
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/v1/completions",
+        &key,
+        Some(json!({"model": "gpt-4o", "prompt": "hi"})),
+    )
+    .await;
+    assert_eq!(status, 429, "rpm limit must apply to /v1/completions, body: {body}");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/embeddings",
+        &key,
+        Some(json!({"model": "gpt-4o", "input": "hi"})),
+    )
+    .await;
+    assert_eq!(status, 429, "rpm limit must apply to /v1/embeddings");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/openai/batches",
+        &key,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 429, "rpm limit must apply to /openai passthrough");
+}
+
+#[tokio::test]
+async fn e2e_passthrough_path_traversal_rejected() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    for bad in ["..", "a%2Fb", "bad%20path", "..%2F..%2Fadmin"] {
+        let uri = format!("/openai/{bad}");
+        let resp = app
+            .clone()
+            .oneshot(
+                http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", "Bearer sk-master-test")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            400,
+            "path {bad:?} must be rejected as invalid passthrough path"
+        );
+    }
+    // multi-segment traversal never routes to the handler at all
+    for unrouted in ["/openai/../v1/chat/completions", "/openai/a/b"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                http::Request::builder()
+                    .method("POST")
+                    .uri(unrouted)
+                    .header("authorization", "Bearer sk-master-test")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), 200, "{unrouted} must not reach the upstream");
+    }
+}

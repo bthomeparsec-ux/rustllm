@@ -86,6 +86,88 @@
   },
   {
     "verdict": "confirmed",
+    "fingerprint": "rustllm.limits.bypass.secondary.routes",
+    "title": "RPM, parallel and budget limits enforced only on /v1/chat/completions",
+    "description": "A virtual key's rpm_limit, max_parallel_requests and max_budget were checked only in the chat_completions handler. The same key could bypass all three controls by using /v1/completions, /v1/embeddings or /openai passthrough, which only checked authentication.",
+    "root_cause": "The limit checks were inlined in chat_completions instead of being shared across every route that invokes an upstream model, so secondary routes skipped them entirely.",
+    "intended_behavior": "All model-invoking routes must apply the same RPM, parallel-slot and budget preflight for the calling key.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 135,
+        "scope": "preflight_limits",
+        "description": "Fix: shared preflight (RPM, parallel slot, budget) now called by chat_completions, legacy_completions, embeddings and openai_passthrough."
+      },
+      {
+        "kind": "propagation",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 490,
+        "scope": "legacy_completions",
+        "description": "Pre-fix this route authenticated the key and called the upstream with no rpm/budget/parallel check."
+      },
+      {
+        "kind": "sink",
+        "file": "crates/litellm-router/src/router.rs",
+        "line": 423,
+        "scope": "Router::completion/embeddings/passthrough",
+        "description": "Upstream invocation succeeded without any per-key limit accounting."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/tests/e2e.rs",
+        "line": 1145,
+        "description": "Regression test: a key with rpm_limit=1 gets 429 on the second request via /v1/completions, and 429 on /v1/embeddings and /openai passthrough."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authorization_role",
+        "description": "Attacker holds any valid virtual key with limits configured by the administrator."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Legitimate but abusive key holder rotating across endpoints to dodge configured quotas.",
+      "payloads": [
+        "POST /v1/completions with a key whose rpm_limit is exhausted on /v1/chat/completions",
+        "POST /v1/embeddings in a tight loop past an exhausted rpm_limit",
+        "POST /openai/batches repeatedly with no RPM accounting"
+      ],
+      "instructions": [
+        "Generate a key with rpm_limit=1.",
+        "Spend the single request on /v1/chat/completions (429 on the next attempt there).",
+        "Pre-fix, /v1/completions, /v1/embeddings and /openai/* still succeed unbounded."
+      ],
+      "observed_result": "Post-fix all four route families share the preflight and return 429 once the limit trips; regression test passes."
+    },
+    "remediation": {
+      "strategy": "Centralize quota checks in one preflight used by every model-invoking route, releasing the parallel slot on every exit path.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-proxy/src/routes.rs",
+          "fixed_code": "Added preflight_limits() and called it from chat_completions, legacy_completions, embeddings and openai_passthrough; each route now calls finish_parallel on success and failure paths."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Requires only a valid key; no special privilege or timing."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Defeats administrator-configured rate, concurrency and spend limits; cost impact depends on model pricing."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Source inspection showed the checks were absent on three routes; behavior reproduced and fixed via regression tests."
+    }
+  },
+  {
+    "verdict": "confirmed",
     "fingerprint": "rustllm.masterkey.timing.unsafe.compare",
     "title": "Master key compared with non-constant-time equality",
     "description": "KeyStore::is_master compared the master key with a plain string equality (==), enabling a theoretical timing side channel on a secret used for full administrative access.",
@@ -148,6 +230,182 @@
     "confidence": {
       "score": "high",
       "reason": "Source inspection confirmed the early-exit comparison; the fix is a direct source-level replacement."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "rustllm.parallel.slot.leak.streaming",
+    "title": "Streaming requests permanently leak parallel-limit slots",
+    "description": "For streaming chat completions the handler reserved a parallel slot twice (once in the common preflight block and again in the req.stream branch) but released it only once when the stream finished. Each streaming request leaked one slot, so a key with max_parallel_requests=N became permanently 429-blocked after N streaming requests even with zero concurrent traffic.",
+    "root_cause": "Duplicate begin_parallel call for the streaming path in chat_completions, while stream_response calls finish_parallel a single time.",
+    "intended_behavior": "Each request must reserve exactly one slot and release exactly one slot on every completion path.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 205,
+        "scope": "chat_completions",
+        "description": "Pre-fix, the req.stream branch called begin_parallel a second time after the common block had already reserved a slot."
+      },
+      {
+        "kind": "propagation",
+        "file": "crates/litellm-proxy/src/keys.rs",
+        "line": 271,
+        "scope": "SpendTracker::begin_parallel",
+        "description": "in_flight increments twice per streaming request."
+      },
+      {
+        "kind": "sink",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 311,
+        "scope": "stream_response",
+        "description": "Only one finish_parallel on completion, so in_flight ratchets upward by one per streaming request until the key is permanently rate-limited."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 205,
+        "description": "Fix: the duplicate stream-branch reservation was removed; the shared preflight reserves exactly one slot."
+      },
+      {
+        "file": "crates/litellm-proxy/tests/e2e.rs",
+        "line": 1112,
+        "description": "Regression test: 4 sequential streaming requests with max_parallel_requests=1 all succeed and in_flight returns to 0."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "Key has max_parallel_requests set and clients use stream:true."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Any key holder (or a client SDK defaulting to streaming) triggering the leak without malice.",
+      "payloads": [
+        "POST /v1/chat/completions {\"stream\": true, ...} repeated N+1 times for a key with max_parallel_requests=N"
+      ],
+      "instructions": [
+        "Generate a key and set max_parallel_requests=1 via /key/update.",
+        "Issue sequential streaming requests; each completes fully before the next starts.",
+        "Pre-fix, the second request returns 429 max parallel requests exceeded and the key never recovers without a restart."
+      ],
+      "observed_result": "Post-fix sequential streams never trip the limit and in_flight drains to 0 after each request (regression test passes)."
+    },
+    "remediation": {
+      "strategy": "Reserve exactly once in the shared preflight; release once on every stream completion path.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-proxy/src/routes.rs",
+          "fixed_code": "Removed the duplicate begin_parallel in the stream branch; streaming now relies on the single preflight reservation."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Triggers on ordinary streaming usage whenever a parallel limit is configured."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Permanent denial of service for the affected key until process restart; availability, not data, impact."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Double-reservation visible in source; pre-fix reproduction implied by counter arithmetic; post-fix regression test exercises 4 sequential streams against a limit of 1."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "rustllm.passthrough.path.traversal",
+    "title": "OpenAI passthrough concatenates unsanitized path into upstream URL",
+    "description": "The /openai/{path} passthrough interpolated the user-supplied path segment directly into the upstream request URL (format!(\"{}/{path}\", api_base)). Because axum percent-decodes the captured segment, values like ..%2F..%2F could escape the intended provider-relative path and target arbitrary paths on the upstream host.",
+    "root_cause": "crates/litellm-providers/src/openai.rs passthrough() built the URL from the raw path string without validating its character set.",
+    "intended_behavior": "Passthrough paths must be restricted to a conservative segment allowlist (alphanumerics, dash, underscore, dot) with no traversal sequences, at both the route and provider layers.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 570,
+        "scope": "openai_passthrough",
+        "description": "Captured path segment is forwarded to the router without validation."
+      },
+      {
+        "kind": "propagation",
+        "file": "crates/litellm-router/src/router.rs",
+        "line": 422,
+        "scope": "Router::passthrough",
+        "description": "Path passed through to the provider deployment."
+      },
+      {
+        "kind": "sink",
+        "file": "crates/litellm-providers/src/openai.rs",
+        "line": 253,
+        "scope": "OpenAIProvider::passthrough",
+        "description": "format!(\"{}/{path}\", self.api_base) allows traversal out of the intended base path after percent-decoding."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "crates/litellm-proxy/src/routes.rs",
+        "line": 602,
+        "description": "Fix: sanitize_passthrough_path rejects empty, overlong, non-allowlisted characters, and '..' sequences before forwarding."
+      },
+      {
+        "file": "crates/litellm-providers/src/openai.rs",
+        "line": 253,
+        "description": "Fix: provider-layer defense-in-depth validates the same rules before building the URL."
+      },
+      {
+        "file": "crates/litellm-proxy/tests/e2e.rs",
+        "line": 1194,
+        "description": "Regression test: '..', percent-encoded traversal, and invalid characters all return 400; multi-segment traversal never routes."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authorization_role",
+        "description": "Attacker holds any valid key (model scoping only applies when a model is named in the body)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Valid key holder probing internal paths of the upstream host behind the provider base URL.",
+      "payloads": [
+        "POST /openai/..%2F..%2Fadmin",
+        "POST /openai/batches (well-formed baseline)",
+        "POST /openai/bad%20path"
+      ],
+      "instructions": [
+        "Send POST /openai/{path} with traversal payloads.",
+        "Pre-fix, the provider builds api_base/../.. and the HTTP client normalizes the path before sending."
+      ],
+      "observed_result": "Post-fix traversal payloads return 400 invalid passthrough path at the route layer and BadRequest at the provider layer; regression test passes."
+    },
+    "remediation": {
+      "strategy": "Validate the path at both layers with a strict segment allowlist.",
+      "code_changes": [
+        {
+          "file_name": "crates/litellm-providers/src/openai.rs",
+          "fixed_code": "passthrough() rejects paths that are empty, over 128 bytes, contain '..' or characters outside [A-Za-z0-9._-]."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires a valid key; passthrough is designed for trusted management traffic."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "Escape is limited to POST requests against the same upstream host (no cross-host SSRF)."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "URL construction by concatenation confirmed in source; fixed and covered by regression tests at both layers."
     }
   },
   {
