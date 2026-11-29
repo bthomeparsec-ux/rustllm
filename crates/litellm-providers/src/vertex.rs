@@ -196,6 +196,7 @@ impl ChatProvider for VertexProvider {
 mod tests {
     use super::*;
     use litellm_core::Message;
+    use serde_json::json;
 
     fn provider() -> VertexProvider {
         VertexProvider::with_base(
