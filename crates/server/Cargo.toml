@@ -1,0 +1,19 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "litellm-proxy"
+path = "src/main.rs"
+
+[dependencies]
+litellm-core = { path = "../litellm-core" }
+litellm-proxy = { path = "../litellm-proxy" }
+litellm-router = { path = "../litellm-router" }
+tokio = { workspace = true }
+axum = { workspace = true }
+serde_yaml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
