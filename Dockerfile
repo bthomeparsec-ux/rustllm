@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --system --uid 10001 --no-create-home rustllm
 
 COPY --from=builder /usr/local/bin/rustllm-proxy /usr/local/bin/rustllm-proxy
-COPY --from=builder /build/config.yaml /app/config.yaml
+COPY config.yaml /app/config.yaml
 
 WORKDIR /app
 USER rustllm
