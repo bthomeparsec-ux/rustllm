@@ -158,3 +158,84 @@ mod tests {
         assert_eq!(d.next_frame().unwrap(), Frame::Incomplete);
     }
 }
+
+#[cfg(test)]
+mod header_frame_tests {
+    use super::*;
+
+    /// Encode a frame WITH a header section (like real AWS event-stream
+    /// frames): headers contain name/value pairs. Header format:
+    /// 1 byte (name_len << 4 | value_type) | name | [2-byte len + value].
+    fn encode_frame_with_headers(payload: &[u8]) -> Vec<u8> {
+        // header: name ":msg-type" (8 chars), type 7 (string), value "event"
+        let name = b":message-type";
+        let value = b"event";
+        let mut headers = Vec::new();
+        headers.push(((name.len() as u8) << 4) | 7);
+        headers.extend_from_slice(name);
+        headers.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        headers.extend_from_slice(value);
+        let total = 12 + headers.len() + payload.len() + 4;
+        let mut out = Vec::new();
+        out.extend_from_slice(&(total as u32).to_be_bytes());
+        out.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&headers);
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn decodes_frames_with_headers() {
+        let mut d = EventStreamDecoder::new();
+        d.feed(&encode_frame_with_headers(br#"{"contentBlockDelta":{"delta":{"text":"hi"}}}"#));
+        match d.next_frame().unwrap() {
+            Frame::Payload(p) => {
+                assert_eq!(p, br#"{"contentBlockDelta":{"delta":{"text":"hi"}}}"#.to_vec());
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(d.next_frame().unwrap(), Frame::Incomplete);
+    }
+
+    #[test]
+    fn mixed_headered_and_bare_frames() {
+        let mut d = EventStreamDecoder::new();
+        d.feed(&encode_frame_with_headers(b"first"));
+        d.feed(&encode_frame(b"second"));
+        match d.next_frame().unwrap() {
+            Frame::Payload(p) => assert_eq!(p, b"first".to_vec()),
+            other => panic!("got {other:?}"),
+        }
+        match d.next_frame().unwrap() {
+            Frame::Payload(p) => assert_eq!(p, b"second".to_vec()),
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn headered_frame_split_across_feeds() {
+        let frame = encode_frame_with_headers(b"chunky");
+        let mut d = EventStreamDecoder::new();
+        d.feed(&frame[..10]);
+        assert_eq!(d.next_frame().unwrap(), Frame::Incomplete);
+        d.feed(&frame[10..]);
+        match d.next_frame().unwrap() {
+            Frame::Payload(p) => assert_eq!(p, b"chunky".to_vec()),
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn headers_len_larger_than_total_is_malformed() {
+        // headers_len beyond the frame: payload region invalid -> None
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&20u32.to_be_bytes()); // total
+        buf.extend_from_slice(&100u32.to_be_bytes()); // headers_len > possible
+        buf.extend_from_slice(&[0u8; 20]);
+        let mut d = EventStreamDecoder::new();
+        d.feed(&buf);
+        assert!(d.next_frame().is_none());
+    }
+}

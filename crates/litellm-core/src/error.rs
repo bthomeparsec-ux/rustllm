@@ -99,3 +99,65 @@ pub fn gen_id(prefix: &str) -> String {
         uuid::Uuid::new_v4().simple().to_string()[..24].to_string()
     )
 }
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::*;
+
+    #[test]
+    fn status_and_type_mapping() {
+        let cases: &[(LiteLLMError, u16, &str)] = &[
+            (LiteLLMError::AuthError("x".into()), 401, "auth_error"),
+            (LiteLLMError::BadRequest("x".into()), 400, "bad_request"),
+            (LiteLLMError::NotFound("x".into()), 404, "not_found_error"),
+            (LiteLLMError::RateLimit("x".into()), 429, "rate_limit_error"),
+            (LiteLLMError::Timeout(100), 408, "timeout_error"),
+            (LiteLLMError::Upstream { status: 502, body: "x".into() }, 502, "internal_server_error"),
+            (LiteLLMError::BudgetExceeded { spent: 1.0, budget: 0.5 }, 401, "budget_exceeded_error"),
+            (LiteLLMError::NoDeployment("m".into()), 404, "no_deployment_error"),
+            (LiteLLMError::Config("x".into()), 500, "config_error"),
+            (LiteLLMError::Other("x".into()), 500, "internal_server_error"),
+        ];
+        for (err, status, ty) in cases {
+            assert_eq!(err.http_status(), *status, "{err}");
+            assert_eq!(err.error_type(), *ty, "{err}");
+        }
+    }
+
+    #[test]
+    fn budget_exceeded_maps_401_like_litellm_auth_flow() {
+        // litellm returns 401 for budget-exceeded keys; documented parity
+        let e = LiteLLMError::BudgetExceeded { spent: 9.0, budget: 1.0 };
+        assert_eq!(e.http_status(), 401);
+    }
+
+    #[test]
+    fn error_body_shape_matches_openai() {
+        let e = LiteLLMError::RateLimit("too fast".into());
+        let body = ErrorBody::from(&e);
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["error"]["message"], "rate limit hit: too fast");
+        assert_eq!(v["error"]["type"], "rate_limit_error");
+        assert_eq!(v["error"]["code"], "429");
+        // nested keys only under error
+        assert!(v.get("message").is_none());
+    }
+
+    #[test]
+    fn io_and_json_errors_are_500() {
+        let e: LiteLLMError = std::io::Error::new(std::io::ErrorKind::Other, "boom").into();
+        assert_eq!(e.http_status(), 500);
+        let e: LiteLLMError = serde_json::from_str::<String>("bad").unwrap_err().into();
+        assert_eq!(e.http_status(), 500);
+    }
+
+    #[test]
+    fn id_helpers() {
+        let id = gen_id("chatcmpl");
+        assert!(id.starts_with("chatcmpl-"));
+        assert_eq!(id.split('-').nth(1).unwrap().len(), 24);
+        let a = now_secs();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(now_secs() > a, "now_secs must advance");
+    }
+}

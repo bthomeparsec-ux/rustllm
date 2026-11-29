@@ -50,6 +50,40 @@ cargo test --test e2e          # integration suite
 RUST_LOG=debug cargo test -- --nocapture   # verbose
 ```
 
+## Part 18 — densified edge-case suites
+
+A dedicated hardening pass added ~55 edge-case tests, catching and fixing
+**two real bugs**:
+
+- **SSE CRLF framing** (fixed): the parser only recognized `
+
+` event
+  terminators; per the SSE spec lines may end with `
+` or ``, so
+  streams framed with CRLF were silently concatenated/mangled. Rewritten
+  as a spec-faithful line-oriented scanner (`
+` | `
+` | ``
+  terminators, split-safe trailing ``).
+- Confirmed/locked behaviors: budget-exceeded -> 401 parity, SigV4 query
+  encoding/sorting determinism, event-stream frames with AWS header
+  sections, guardrail unicode folding notes (Rust `to_lowercase` does
+  not fold ß -> ss), model-name normalization precedence, key uniqueness,
+  additive snapshot restore.
+
+New coverage: error taxonomy matrix, id helpers, catalog normalization &
+exact gpt-4o rates, config edge cases (empty/malformed/unknown fields,
+key resolution priority, multi-model fallbacks, banned_words, extras),
+KeyStore/SpendTracker edge cases (empty keys, uniqueness, prefix scoping,
+budget bypass, restore semantics, block noop), guardrails (unicode,
+substrings, multiline, error quoting), request parsing (null fields,
+ranges, stop variants, tool_choice objects, alias precedence, extra-field
+isolation), SSE (CRLF, mixed endings, comments, byte-by-byte chunks,
+blank-line runs), event-stream (headers, malformed lengths, splits),
+SigV4 (query encoding/sort/determinism).
+
+Suite: 188 tests, zero warnings.
+
 ## Conventions
 
 - Deterministic assertions only (no timing-sensitive asserts; RPM windows tested by direct window manipulation).

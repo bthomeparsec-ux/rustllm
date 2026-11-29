@@ -455,3 +455,109 @@ mod update_and_parallel_tests {
         assert!(store.authenticate(Some(&vk.key), "m").is_ok());
     }
 }
+
+#[cfg(test)]
+mod edge_case_tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_malformed_keys_rejected() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        assert!(matches!(store.authenticate(Some(""), "m"), Err(KeyError::Unauthorized)));
+        assert!(matches!(store.authenticate(None, "m"), Err(KeyError::Unauthorized)));
+    }
+
+    #[test]
+    fn generated_keys_are_unique_and_prefixed() {
+        let store = KeyStore::new(None);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let vk = store.generate("a", None, None, None);
+            assert!(vk.key.starts_with("sk-"));
+            assert!(vk.key.len() > 10);
+            assert!(seen.insert(vk.key), "keys must not repeat");
+        }
+    }
+
+    #[test]
+    fn master_key_always_allowed_regardless_of_model() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        for m in ["gpt-4o", "claude-x", "random"] {
+            assert!(store.authenticate(Some("sk-master"), m).is_ok());
+        }
+    }
+
+    #[test]
+    fn empty_models_list_means_all_models() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        let vk = store.generate("t", None, Some(vec![]), None);
+        assert!(store.authenticate(Some(&vk.key), "anything").is_ok());
+    }
+
+    #[test]
+    fn model_scoping_uses_prefix_match() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        let vk = store.generate("t", None, Some(vec!["gpt".into()]), None);
+        assert!(store.authenticate(Some(&vk.key), "gpt-4o").is_ok());
+        assert!(store.authenticate(Some(&vk.key), "gpt").is_ok());
+        assert!(matches!(
+            store.authenticate(Some(&vk.key), "claude-x"),
+            Err(KeyError::ModelNotAllowed(_))
+        ));
+    }
+
+    #[test]
+    fn budget_check_ignores_master() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        assert!(store.check_budget(Some("sk-master"), 1e12).is_ok());
+    }
+
+    #[test]
+    fn budget_check_unknown_key_passes() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        assert!(store.check_budget(Some("sk-unknown"), 100.0).is_ok());
+    }
+
+    #[test]
+    fn spend_key_isolation() {
+        let t = SpendTracker::new();
+        t.record("a", 1.0, 10);
+        t.record("b", 2.0, 20);
+        assert_eq!(t.spend_of("a").total_tokens, 10);
+        assert_eq!(t.spend_of("b").total_tokens, 20);
+        assert_eq!(t.spend_of("c").total_tokens, 0);
+        let (g, r, tok) = t.global_spend();
+        assert!((g - 3.0).abs() < 1e-9);
+        assert_eq!(r, 2);
+        assert_eq!(tok, 30);
+    }
+
+    #[test]
+    fn block_unknown_key_is_noop() {
+        let store = KeyStore::new(None);
+        store.block("sk-never-existed"); // must not panic
+        assert!(store.all_keys().is_empty());
+    }
+
+    #[test]
+    fn snapshot_restore_is_additive_not_replacing() {
+        let store = KeyStore::new(None);
+        store.generate("first", None, None, None);
+        let t = SpendTracker::new();
+        t.record("k1", 1.0, 5);
+        store.restore(vec![VirtualKey {
+            key: "sk-second".into(),
+            key_alias: "second".into(),
+            team_id: None,
+            max_budget: None,
+            max_parallel_requests: None,
+            rpm_limit: None,
+            models: None,
+            blocked: false,
+            expires_at: None,
+        }]);
+        assert!(store.get("sk-second").is_some());
+        // original key still present (restore adds, not replaces)
+        assert!(store.all_keys().iter().any(|vk| vk.key_alias == "first"));
+    }
+}

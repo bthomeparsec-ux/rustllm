@@ -280,3 +280,56 @@ mod tests {
         assert_eq!(uri_encode("\u{1234}", true), "%E1%88%B4");
     }
 }
+
+#[cfg(test)]
+mod query_encoding_tests {
+    use super::*;
+
+    /// Official AWS SigV4 test suite credentials.
+    fn creds() -> SigV4Credentials {
+        SigV4Credentials {
+            access_key: "AKIDEXAMPLE".into(),
+            secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+            region: "us-east-1".into(),
+            service: "service".into(),
+        }
+    }
+
+    const DT: &str = "20150830T123600Z";
+
+    #[test]
+    fn canonical_query_encodes_and_sorts() {
+        let cq = canonical_query(&[
+            ("z".into(), "x/y".into()),
+            ("a".into(), "b c".into()),
+            ("m".into(), "Ü".into()),
+        ]);
+        assert_eq!(cq, "a=b%20c&m=%C3%9C&z=x%2Fy", "sorted, space %20, slash encoded in values");
+    }
+
+    #[test]
+    fn canonical_query_empty_value_and_empty_key() {
+        let cq = canonical_query(&[("acl".into(), "".into())]);
+        assert_eq!(cq, "acl=");
+        let cq = canonical_query(&[]);
+        assert_eq!(cq, "");
+    }
+
+    #[test]
+    fn query_encoded_signature_is_deterministic() {
+        let args: Vec<(String, String)> = vec![
+            ("b".into(), "2".into()),
+            ("a".into(), "1".into()),
+        ];
+        let s1 = sign(&creds(), "GET", "example.amazonaws.com", "/", &args, &[], b"", DT);
+        let s2 = sign(&creds(), "GET", "example.amazonaws.com", "/", &args, &[], b"", DT);
+        assert_eq!(s1.authorization, s2.authorization);
+        // reordering the input must not change the signature (sorting happens
+        // after encoding)
+        let mut reordered = args.clone();
+        reordered.reverse();
+        let s3 = sign(&creds(), "GET", "example.amazonaws.com", "/", &reordered, &[], b"", DT);
+        assert_eq!(s1.authorization, s3.authorization);
+    }
+}

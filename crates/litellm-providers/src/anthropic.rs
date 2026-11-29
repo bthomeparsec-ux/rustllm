@@ -495,10 +495,9 @@ mod tests {
 
 #[cfg(test)]
 mod completion_tests {
-    use super::*;
-
     #[tokio::test]
     async fn legacy_completions_not_supported() {
+        use crate::anthropic::AnthropicProvider;
         let p = AnthropicProvider::with_base("claude-test", "http://127.0.0.1:9/v1", "k");
         let err = p
             .completion(serde_json::json!({"model": "claude-test", "prompt": "hi"}))

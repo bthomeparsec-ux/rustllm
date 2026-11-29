@@ -862,3 +862,93 @@ mod tests {
         assert_eq!(mask_key("short"), "short");
     }
 }
+
+#[cfg(test)]
+mod parsing_edge_tests {
+    use super::*;
+
+    #[test]
+    fn parse_edge_empty_and_degenerate() {
+        // empty messages array parses
+        let r = parse_chat_request(&json!({"model": "m", "messages": []})).unwrap();
+        assert!(r.messages.is_empty());
+        // stream defaults to false
+        assert!(!r.stream);
+        // null optional fields do not error
+        let r = parse_chat_request(&json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": null}],
+            "temperature": null,
+            "tools": null,
+            "stop": null,
+        }))
+        .unwrap();
+        assert_eq!(r.temperature, None);
+        assert!(r.messages[0].content.is_none());
+    }
+
+    #[test]
+    fn parse_negative_and_out_of_range_numbers() {
+        let r = parse_chat_request(&json!({
+            "model": "m", "messages": [],
+            "temperature": -1.5, "top_p": 2.0, "max_tokens": 999999999
+        }))
+        .unwrap();
+        assert_eq!(r.temperature, Some(-1.5));
+        assert_eq!(r.top_p, Some(2.0));
+        assert_eq!(r.max_tokens, Some(999999999));
+    }
+
+    #[test]
+    fn parse_stop_variants() {
+        // stop as a plain string (OpenAI allows it) - current parser only
+        // accepts an array; verify it does not panic
+        let r = parse_chat_request(&json!({"model": "m", "messages": [], "stop": "END"}));
+        assert!(r.is_ok(), "string stop should not error");
+        let r = parse_chat_request(&json!({"model": "m", "messages": [], "stop": []})).unwrap();
+        assert_eq!(r.stop, Some(vec![]));
+    }
+
+    #[test]
+    fn parse_tool_choice_object() {
+        let r = parse_chat_request(&json!({
+            "model": "m", "messages": [],
+            "tool_choice": {"type": "function", "function": {"name": "f"}}
+        }))
+        .unwrap();
+        assert_eq!(r.tool_choice, Some(json!({"type": "function", "function": {"name": "f"}})));
+    }
+
+    #[test]
+    fn parse_max_tokens_preferred_over_alias() {
+        let r = parse_chat_request(&json!({
+            "model": "m", "messages": [],
+            "max_tokens": 100, "max_completion_tokens": 200
+        }))
+        .unwrap();
+        assert_eq!(r.max_tokens, Some(100), "max_tokens wins when both present");
+    }
+
+    #[test]
+    fn parse_extra_fields_isolated_from_known() {
+        let r = parse_chat_request(&json!({
+            "model": "m", "messages": [],
+            "frequency_penalty": 0.5,
+            "logprobs": true
+        }))
+        .unwrap();
+        assert_eq!(r.extra.get("frequency_penalty"), Some(&json!(0.5)));
+        assert_eq!(r.extra.get("logprobs"), Some(&json!(true)));
+        // known fields never leak into extra
+        assert!(r.extra.get("model").is_none());
+        assert!(r.extra.get("messages").is_none());
+        assert!(r.extra.get("stream").is_none());
+    }
+
+    #[test]
+    fn mask_key_boundaries() {
+        assert_eq!(mask_key("sk-12345678"), "sk-12345...5678");
+        assert_eq!(mask_key("1234567890"), "12345678...7890");
+        assert_eq!(mask_key("exactly9"), "exactly9");
+    }
+}

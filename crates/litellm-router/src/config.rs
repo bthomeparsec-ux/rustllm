@@ -137,3 +137,108 @@ general_settings:
         assert_eq!(fb.get("gpt-4o").unwrap().len(), 1);
     }
 }
+
+#[cfg(test)]
+mod edge_case_tests {
+    use super::*;
+
+    #[test]
+    fn empty_config_is_default() {
+        let cfg = ProxyConfig::from_yaml_str("").unwrap();
+        assert!(cfg.model_list.is_empty());
+        assert_eq!(cfg.fallback_map(), HashMap::new());
+        assert!(cfg.general_settings.master_key.is_none());
+    }
+
+    #[test]
+    fn unknown_fields_ignored() {
+        let cfg = ProxyConfig::from_yaml_str(
+            "totally_unknown_section: {a: 1}\nmodel_list: []\n",
+        )
+        .unwrap();
+        assert!(cfg.model_list.is_empty());
+    }
+
+    #[test]
+    fn malformed_yaml_errors() {
+        assert!(ProxyConfig::from_yaml_str("model_list: [broken").is_err());
+        assert!(ProxyConfig::from_yaml_str(":\n- a: [").is_err());
+    }
+
+    #[test]
+    fn missing_litellm_model_field_errors() {
+        let r = ProxyConfig::from_yaml_str(
+            "model_list:\n  - model_name: m\n    litellm_params:\n      api_key: k\n",
+        );
+        assert!(r.is_err(), "model is required");
+    }
+
+    #[test]
+    fn key_resolution_priority() {
+        let mk = |api_key: Option<&str>, env: Option<&str>| LitellmParams {
+            model: "m".into(),
+            api_base: None,
+            api_key: api_key.map(|s| s.to_string()),
+            api_key_env: env.map(|s| s.to_string()),
+            max_model_tokens: None,
+            extra: HashMap::new(),
+        };
+        // inline api_key beats api_key_env (env unset -> fallback chain empty
+        // here because none of the well-known vars are guaranteed)
+        let p = mk(Some("inline"), Some("NO_SUCH_ENV_VAR_XYZ"));
+        assert_eq!(p.resolve_key(), "inline");
+        // empty inline falls through to env chain
+        let p = mk(None, Some("NO_SUCH_ENV_VAR_XYZ"));
+        assert_eq!(p.resolve_key(), std::env::var("ANTHROPIC_API_KEY").unwrap_or_default());
+    }
+
+    #[test]
+    fn fallback_map_multi_models() {
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+router_settings:
+  fallbacks:
+    - a: [b]
+    - b: [c, d]
+    - c: [a]
+"#,
+        )
+        .unwrap();
+        let fb = cfg.fallback_map();
+        assert_eq!(fb.get("a").unwrap(), &vec!["b".to_string()]);
+        assert_eq!(fb.get("b").unwrap(), &vec!["c".to_string(), "d".to_string()]);
+        assert_eq!(fb.get("c").unwrap(), &vec!["a".to_string()]);
+        assert!(fb.get("d").is_none());
+    }
+
+    #[test]
+    fn banned_words_parse() {
+        let cfg = ProxyConfig::from_yaml_str(
+            "litellm_settings:\n  banned_words: [alpha, \"beta gamma\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.litellm_settings.banned_words, vec!["alpha".to_string(), "beta gamma".to_string()]);
+        let cfg = ProxyConfig::from_yaml_str("litellm_settings: {}\n").unwrap();
+        assert!(cfg.litellm_settings.banned_words.is_empty());
+    }
+
+    #[test]
+    fn extras_captured_in_litellm_params() {
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+model_list:
+  - model_name: m
+    litellm_params:
+      model: azure/gpt-4o
+      azure_deployment_name: dep1
+      api_version: "2024-06-01"
+      weight: 5
+"#,
+        )
+        .unwrap();
+        let lp = &cfg.model_list[0].litellm_params;
+        assert_eq!(lp.extra.get("azure_deployment_name").unwrap(), "dep1");
+        assert_eq!(lp.extra.get("api_version").unwrap(), "2024-06-01");
+        assert_eq!(lp.extra.get("weight").unwrap(), &serde_json::json!(5));
+    }
+}

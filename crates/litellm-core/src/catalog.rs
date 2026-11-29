@@ -99,3 +99,50 @@ mod tests {
         assert!(cost("gpt-4o", 1000, 1000) > 0.0);
     }
 }
+
+#[cfg(test)]
+mod normalization_tests {
+    use super::*;
+
+    #[test]
+    fn strips_provider_prefixes() {
+        assert_eq!(normalize_model("anthropic/claude-sonnet-4-5"), "claude-sonnet-4-5");
+        assert_eq!(normalize_model("openai/gpt-4o"), "gpt-4o");
+        assert_eq!(normalize_model("gemini/gemini-2.0-flash"), "gemini-2.0-flash");
+        assert_eq!(normalize_model("bedrock/anthropic.claude-3:0"), "claude-3:0");
+        assert_eq!(normalize_model("gpt-4o"), "gpt-4o");
+        assert_eq!(normalize_model("/leading-slash"), "leading-slash");
+        assert_eq!(normalize_model(" trailing "), "trailing");
+    }
+
+    #[test]
+    fn dotted_prefixes_stripped() {
+        assert_eq!(normalize_model("anthropic.claude-sonnet-4-5"), "claude-sonnet-4-5");
+        assert_eq!(normalize_model("openai.gpt-4o"), "gpt-4o");
+        // bedrock-style ids keep the vendor prefix intact after slash strip
+        assert_eq!(normalize_model("anthropic.claude-3-sonnet"), "claude-3-sonnet");
+    }
+
+    #[test]
+    fn nested_slashes_use_last_segment() {
+        assert_eq!(normalize_model("openai/foo/bar"), "bar");
+    }
+
+    #[test]
+    fn lookup_falls_back_to_contains_match() {
+        // exact miss, but a catalog key contains the normalized name
+        assert!(ModelPricing::lookup("claude-sonnet-4-5-20250929").is_some());
+    }
+
+    #[test]
+    fn unknown_model_costs_zero() {
+        assert_eq!(cost("definitely-not-a-real-model-xyz", 1000, 1000), 0.0);
+    }
+
+    #[test]
+    fn cost_matches_catalog_rates() {
+        // gpt-4o: 2.5e-6 in / 1e-5 out
+        let c = cost("gpt-4o", 1000, 1000);
+        assert!((c - 0.0125).abs() < 1e-6, "cost {c}");
+    }
+}

@@ -61,3 +61,47 @@ mod tests {
         assert!(check_banned_words(&r, &["x".to_string()]).is_ok());
     }
 }
+
+#[cfg(test)]
+mod edge_case_tests {
+    use super::*;
+    use litellm_core::Message;
+
+    fn req(texts: &[&str]) -> ChatRequest {
+        ChatRequest::new(
+            "m",
+            texts.iter().map(|t| Message::user(*t)).collect(),
+        )
+    }
+
+    #[test]
+    fn unicode_case_folding() {
+        // Note: Rust to_lowercase does not fold ß -> ss (that is an
+        // uppercase-folding rule); use diacritics that do fold.
+        let banned = vec!["ÄÖÜ".to_string()];
+        assert!(check_banned_words(&req(&["die äöü"]), &banned).is_err(), "diacritics fold");
+        let banned = vec!["cafÉ".to_string()];
+        assert!(check_banned_words(&req(&["un café"]), &banned).is_err());
+    }
+
+    #[test]
+    fn substring_matches_inside_larger_words() {
+        let banned = vec!["sword".to_string()];
+        assert!(check_banned_words(&req(&["passwords are here"]), &banned).is_err());
+    }
+
+    #[test]
+    fn multiline_and_special_chars() {
+        let banned = vec!["do not".to_string()];
+        assert!(check_banned_words(&req(&["line1\nDO NOT\nline3"]), &banned).is_err());
+        assert!(check_banned_words(&req(&["a\tdo not"]), &banned).is_err());
+    }
+
+    #[test]
+    fn error_names_the_banned_word() {
+        let banned = vec!["bomb".to_string()];
+        let err = check_banned_words(&req(&["the BOMB"]), &banned).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("bomb"), "message should quote the original word: {msg}");
+    }
+}
