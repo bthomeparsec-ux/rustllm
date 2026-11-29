@@ -23,7 +23,7 @@ pub struct AppState {
     pub spend: SpendTracker,
     pub logs: crate::logs::LogStore,
     pub metrics: crate::metrics::MetricsStore,
-    pub persist_path: Option<std::path::PathBuf>,
+    pub backend: Option<std::sync::Arc<dyn crate::persist::PersistenceBackend>>,
 }
 
 pub type SharedState = Arc<AppState>;

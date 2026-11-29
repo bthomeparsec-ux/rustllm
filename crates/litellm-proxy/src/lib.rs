@@ -30,11 +30,10 @@ pub fn load_state_from_yaml(raw: &str) -> Result<Arc<AppState>, litellm_core::Li
     }
     let router = litellm_router::Router::from_config(&cfg);
     let keys = keys::KeyStore::new(cfg.general_settings.master_key.clone());
-    let persist_path = cfg
-        .general_settings
-        .key_store_path
-        .clone()
-        .map(std::path::PathBuf::from);
+    let backend = persist::backend_from_config(
+        cfg.general_settings.key_store_path.as_deref(),
+        cfg.general_settings.database_url.as_deref(),
+    )?;
     let state = Arc::new(AppState {
         router,
         config: cfg,
@@ -42,10 +41,8 @@ pub fn load_state_from_yaml(raw: &str) -> Result<Arc<AppState>, litellm_core::Li
         spend: SpendTracker::new(),
         logs: logs::LogStore::new(),
         metrics: metrics::MetricsStore::new(),
-        persist_path,
+        backend,
     });
-    if let Some(path) = &state.persist_path {
-        persist::load_into(&state, path)?;
-    }
+    persist::load_into(&state)?;
     Ok(state)
 }
