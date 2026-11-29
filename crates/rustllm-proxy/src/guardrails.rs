@@ -1,4 +1,4 @@
-use litellm_core::{ChatRequest, LiteLLMError, Result};
+use rustllm_core::{ChatRequest, LiteLLMError, Result};
 
 /// Request-level content guardrail: rejects requests whose message text
 /// contains any banned substring (case-insensitive). Cheap and offline;
@@ -22,7 +22,7 @@ pub fn check_banned_words(req: &ChatRequest, banned: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::Message;
+    use rustllm_core::Message;
 
     fn req(texts: &[&str]) -> ChatRequest {
         ChatRequest::new(
@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn no_content_is_fine() {
         let mut r = req(&[]);
-        r.messages.push(litellm_core::Message { role: litellm_core::Role::Assistant, content: None, name: None, tool_calls: None, tool_call_id: None });
+        r.messages.push(rustllm_core::Message { role: rustllm_core::Role::Assistant, content: None, name: None, tool_calls: None, tool_call_id: None });
         assert!(check_banned_words(&r, &["x".to_string()]).is_ok());
     }
 }
@@ -65,7 +65,7 @@ mod tests {
 #[cfg(test)]
 mod edge_case_tests {
     use super::*;
-    use litellm_core::Message;
+    use rustllm_core::Message;
 
     fn req(texts: &[&str]) -> ChatRequest {
         ChatRequest::new(

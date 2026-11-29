@@ -211,9 +211,9 @@ All models with their deployments (id, upstream model, provider, weight).
 ### POST `/model/new`
 
 ```json
-{"model_name": "gpt-4o-eu", "litellm_params": {"model": "openai/gpt-4o", "api_base": "https://eu.example/v1", "api_key": "sk-...", "weight": 2}}
+{"model_name": "gpt-4o-eu", "rustllm_params": {"model": "openai/gpt-4o", "api_base": "https://eu.example/v1", "api_key": "sk-...", "weight": 2}}
 ```
-The model is usable immediately. Same `litellm_params` grammar as config.yaml
+The model is usable immediately. Same `rustllm_params` grammar as config.yaml
 (including `azure_deployment_name`/`api_version`).
 
 ### POST `/model/delete`
@@ -259,7 +259,7 @@ status and zero cost. Keys are always masked in logs.
 
 ## Guardrails
 
-`litellm_settings.banned_words` in config.yaml: requests whose message text
+`rustllm_settings.banned_words` in config.yaml: requests whose message text
 contains any listed substring (case-insensitive, all roles scanned) are
 rejected with `400 bad_request` and counted in
 `rustllm_guardrail_blocks_total`.

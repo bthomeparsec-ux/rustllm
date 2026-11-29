@@ -1,6 +1,6 @@
 use crate::keys::PersistedSpend;
 use crate::routes::AppState;
-use litellm_core::{LiteLLMError, Result};
+use rustllm_core::{LiteLLMError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -277,7 +277,7 @@ mod tests {
     use super::*;
     use crate::keys::{KeyStore, SpendTracker};
     use crate::routes::AppState;
-    use litellm_router::ProxyConfig;
+    use rustllm_router::ProxyConfig;
     use std::sync::Arc;
 
     fn tmp(name: &str, ext: &str) -> std::path::PathBuf {
@@ -290,7 +290,7 @@ mod tests {
     fn state_with(backend: Option<Arc<dyn PersistenceBackend>>) -> Arc<AppState> {
         Arc::new(AppState {
             cache: crate::cache::Cache::new(false, None),
-            router: litellm_router::Router::from_config(&ProxyConfig::default()),
+            router: rustllm_router::Router::from_config(&ProxyConfig::default()),
             config: ProxyConfig::default(),
             keys: KeyStore::new(Some("sk-master".into())),
             spend: SpendTracker::new(),

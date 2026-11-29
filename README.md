@@ -49,11 +49,11 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 
 ```
 crates/
-├── litellm-core       # types, errors, pricing catalog
-├── litellm-providers  # OpenAI/Azure, Anthropic, Gemini adapters + SSE
-├── litellm-router     # config.yaml, deployments, fallbacks, cooldowns
-├── litellm-proxy      # axum server: auth, budgets, spend, endpoints
-└── server             # litellm-proxy binary
+├── rustllm-core       # types, errors, pricing catalog
+├── rustllm-providers  # OpenAI/Azure, Anthropic, Gemini adapters + SSE
+├── rustllm-router     # config.yaml, deployments, fallbacks, cooldowns
+├── rustllm-proxy      # axum server: auth, budgets, spend, endpoints
+└── server             # rustllm-proxy binary
 ```
 
 ## License

@@ -1,29 +1,29 @@
 use axum::body::Body;
 use http_body_util::BodyExt;
-use litellm_proxy::routes::build_app;
-use litellm_proxy::{load_state_from_yaml, SharedState};
+use rustllm_proxy::routes::build_app;
+use rustllm_proxy::{load_state_from_yaml, SharedState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const CONFIG: &str = r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: __UPSTREAM__
       api_key: test-key
   - model_name: streaming-model
-    litellm_params:
+    rustllm_params:
       model: openai/streaming-model
       api_base: __UPSTREAM__
       api_key: test-key
   - model_name: slow-model
-    litellm_params:
+    rustllm_params:
       model: openai/slow-model
       api_base: __UPSTREAM__
       api_key: test-key
 
-litellm_settings:
+rustllm_settings:
   num_retries: 1
   request_timeout_ms: 5000
 
@@ -334,7 +334,7 @@ async fn e2e_model_management_admin_endpoints() {
         "sk-master-test",
         Some(json!({
             "model_name": "runtime-model",
-            "litellm_params": {
+            "rustllm_params": {
                 "model": "openai/runtime-model",
                 "api_base": upstream,
                 "api_key": "test-key",
@@ -364,7 +364,7 @@ async fn e2e_model_management_admin_endpoints() {
         "POST",
         "/model/new",
         "sk-wrong",
-        Some(json!({"model_name": "x", "litellm_params": {"model": "openai/x"}})),
+        Some(json!({"model_name": "x", "rustllm_params": {"model": "openai/x"}})),
     )
     .await;
     assert_eq!(status, 401);
@@ -405,7 +405,7 @@ async fn e2e_model_management_admin_endpoints() {
         "POST",
         "/model/new",
         "sk-master-test",
-        Some(json!({"litellm_params": {"model": "openai/x"}})),
+        Some(json!({"rustllm_params": {"model": "openai/x"}})),
     )
     .await;
     assert_eq!(status, 400);
@@ -431,7 +431,7 @@ async fn e2e_persistence_survives_restart() {
     assert!(cfg.contains("key_store_path"), "config injection failed");
 
     // instance 1: create a key, spend some budget
-    let state = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let state = rustllm_proxy::load_state_from_yaml(&cfg).unwrap();
     let app = build_app(state.clone());
     let (_, key_body, _) = call(
         &app,
@@ -454,7 +454,7 @@ async fn e2e_persistence_survives_restart() {
     assert!(path.exists(), "snapshot must be written");
 
     // instance 2: same config (a "restart") -> key + spend restored
-    let state2 = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let state2 = rustllm_proxy::load_state_from_yaml(&cfg).unwrap();
     let app2 = build_app(state2.clone());
     let (status, body, _) = call(
         &app2,
@@ -847,7 +847,7 @@ async fn e2e_sqlite_persistence() {
     assert!(cfg.contains("sqlite:"), "config injection failed");
 
     // instance 1: key + spend written through sqlite
-    let state = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let state = rustllm_proxy::load_state_from_yaml(&cfg).unwrap();
     let app = build_app(state.clone());
     let (_, key_body, _) = call(
         &app,
@@ -870,7 +870,7 @@ async fn e2e_sqlite_persistence() {
     assert!(path.exists(), "sqlite db file must exist");
 
     // instance 2 ("restart"): key + spend restored from sqlite
-    let state2 = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let state2 = rustllm_proxy::load_state_from_yaml(&cfg).unwrap();
     let app2 = build_app(state2.clone());
     let (status, body, _) = call(
         &app2,
@@ -896,7 +896,7 @@ async fn e2e_guardrail_banned_words() {
             "request_timeout_ms: 5000\n",
             "request_timeout_ms: 5000\n  banned_words: [\"forbidden\", \"s3cr3t\"]\n",
         );
-    let state = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let state = rustllm_proxy::load_state_from_yaml(&cfg).unwrap();
     let app = build_app(state.clone());
 
     // clean request passes
@@ -1093,9 +1093,9 @@ fn key_store_json_file_is_private() {
     let dir = std::env::temp_dir().join(format!("rustllm-perm-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("keys.json");
-    use litellm_proxy::persist::PersistenceBackend;
-    let backend = litellm_proxy::persist::JsonFileBackend::new(&path);
-    let snap = litellm_proxy::persist::PersistedState::default();
+    use rustllm_proxy::persist::PersistenceBackend;
+    let backend = rustllm_proxy::persist::JsonFileBackend::new(&path);
+    let snap = rustllm_proxy::persist::PersistedState::default();
     backend.save(&snap).unwrap();
     #[cfg(unix)]
     {
@@ -1341,11 +1341,11 @@ async fn e2e_admin_dashboard_served() {
 const CACHE_CONFIG: &str = r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: __UPSTREAM__
       api_key: test-key
-litellm_settings:
+rustllm_settings:
   cache: true
   cache_ttl_seconds: 600
 general_settings:
@@ -1398,11 +1398,11 @@ async fn e2e_callbacks_fire_webhook() {
         r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: {upstream}
       api_key: test-key
-litellm_settings:
+rustllm_settings:
   callbacks: ["http://{addr}/hook"]
 general_settings:
   master_key: sk-master-test
@@ -1430,7 +1430,7 @@ async fn e2e_mock_response_deployment() {
     let cfg = r#"
 model_list:
   - model_name: fake-model
-    litellm_params:
+    rustllm_params:
       model: openai/fake-model
       mock_response: "This is a canned reply."
 general_settings:
@@ -1506,11 +1506,11 @@ async fn e2e_global_rpm_limit() {
         r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: {upstream}
       api_key: test-key
-litellm_settings:
+rustllm_settings:
   global_max_requests_per_minute: 1
 general_settings:
   master_key: sk-master-test
@@ -1533,12 +1533,12 @@ async fn e2e_global_max_budget() {
         r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: {upstream}
       api_key: test-key
       cost_per_1k_input: 100
-litellm_settings:
+rustllm_settings:
   global_max_budget: 0.0
 general_settings:
   master_key: sk-master-test

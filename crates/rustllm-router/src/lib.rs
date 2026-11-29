@@ -1,13 +1,13 @@
 pub mod config;
 pub mod router;
 
-pub use config::{LitellmParams, LitellmSettings, ModelDeploymentConfig, ProxyConfig, RouterSettings};
+pub use config::{RustLLMParams, RustLLMSettings, ModelDeploymentConfig, ProxyConfig, RouterSettings};
 pub use router::{Router, RoutingStrategy};
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Build a provider adapter from a litellm_params entry, honoring provider
+/// Build a provider adapter from a rustllm_params entry, honoring provider
 /// specific extras (Azure deployment name / api version, weights are
 /// consumed by the Router itself).
 pub fn construct_provider(
@@ -15,7 +15,7 @@ pub fn construct_provider(
     api_base: Option<&str>,
     api_key: &str,
     extra: &HashMap<String, serde_json::Value>,
-) -> Arc<dyn litellm_core::ChatProvider> {
+) -> Arc<dyn rustllm_core::ChatProvider> {
     let (tag, _rest) = match model.split_once('/') {
         Some((p, r)) => (p, r),
         None => ("openai", model),
@@ -40,7 +40,7 @@ pub fn construct_provider(
             .or_else(|| std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN").ok())
             .unwrap_or_default();
         let model_name = model.rsplit('/').next().unwrap_or(model);
-        return Arc::new(litellm_providers::VertexProvider::new(
+        return Arc::new(rustllm_providers::VertexProvider::new(
             model_name, project, region, token,
         ));
     }
@@ -70,13 +70,13 @@ pub fn construct_provider(
             .or_else(|| std::env::var("AWS_SESSION_TOKEN").ok())
             .filter(|s| !s.is_empty());
         let model_name = model.rsplit('/').next().unwrap_or(model);
-        return Arc::new(litellm_providers::BedrockProvider::new(
+        return Arc::new(rustllm_providers::BedrockProvider::new(
             model_name, region, access_key, secret_key, session_token,
         ));
     }
     if let Some(mock) = extra.get("mock_response").and_then(|v| v.as_str()) {
         let model_name = model.rsplit('/').next().unwrap_or(model);
-        return Arc::new(litellm_providers::MockProvider::new(model_name, mock));
+        return Arc::new(rustllm_providers::MockProvider::new(model_name, mock));
     }
     if tag == "azure" {
         let deployment = extra
@@ -92,11 +92,11 @@ pub fn construct_provider(
             .or_else(|| extra.get("api_base").and_then(|v| v.as_str()).map(|b| b.to_string()))
             .unwrap_or_default();
         let model_name = model.rsplit('/').next().unwrap_or(model);
-        return Arc::new(litellm_providers::OpenAiProvider::azure(
+        return Arc::new(rustllm_providers::OpenAiProvider::azure(
             model_name, base, api_key, deployment, version,
         ));
     }
-    litellm_providers::from_model_string(model, api_base, api_key)
+    rustllm_providers::from_model_string(model, api_base, api_key)
 }
 
 #[cfg(test)]

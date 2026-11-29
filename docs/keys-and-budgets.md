@@ -57,5 +57,5 @@ snapshot of all virtual keys and spend counters is written on every key
 mutation and spend record, and restored at boot. RPM windows and in-flight
 counters reset on load (rolling runtime state). Without the setting,
 state is in-memory and restarts reset keys and spend; the stores are
-isolated in `litellm-proxy::keys`/`litellm-proxy::persist` so a
+isolated in `rustllm-proxy::keys`/`rustllm-proxy::persist` so a
 Postgres/SQLite backend can replace them without touching route handlers.

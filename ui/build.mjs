@@ -1,7 +1,7 @@
 import esbuild from "esbuild";
 import { mkdirSync, writeFileSync } from "node:fs";
 
-const out = "../crates/litellm-proxy/src/ui-assets";
+const out = "../crates/rustllm-proxy/src/ui-assets";
 mkdirSync(out, { recursive: true });
 
 const opts = {

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/litellm-core",
-    "crates/litellm-providers",
-    "crates/litellm-router",
-    "crates/litellm-proxy",
+    "crates/rustllm-core",
+    "crates/rustllm-providers",
+    "crates/rustllm-router",
+    "crates/rustllm-proxy",
     "crates/server",
 ]
 

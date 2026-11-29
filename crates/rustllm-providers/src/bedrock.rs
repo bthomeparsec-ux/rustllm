@@ -6,7 +6,7 @@ use crate::sigv4::{self, SigV4Credentials};
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, now_secs, ChatCompletionChoice, ChatCompletionChunk, ChatCompletionChunkChoice,
     ChatCompletionResponse, ChatProvider, ChatRequest, DeltaMessage, Deployment,
     EmbeddingRequest, EmbeddingResponse, LiteLLMError, Message, MessageContent, Role,
@@ -79,7 +79,7 @@ impl BedrockProvider {
                     let mut blocks: Vec<Value> = Vec::new();
                     if let Some(MessageContent::Parts(parts)) = &m.content {
                         for part in parts {
-                            if let litellm_core::ContentPart::Text { text, .. } = part {
+                            if let rustllm_core::ContentPart::Text { text, .. } = part {
                                 blocks.push(json!({"text": text}));
                             }
                             // image parts are not translated yet
@@ -184,10 +184,10 @@ impl BedrockProvider {
                     text.push_str(t);
                 }
                 if let Some(tu) = b["toolUse"].as_object() {
-                    tool_calls.push(litellm_core::ToolCall {
+                    tool_calls.push(rustllm_core::ToolCall {
                         tool_type: "function".into(),
                         id: tu.get("toolUseId").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
-                        function: litellm_core::FunctionCall {
+                        function: rustllm_core::FunctionCall {
                             name: tu.get("name").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
                             arguments: serde_json::to_string(
                                 tu.get("input").unwrap_or(&json!({})),
@@ -273,12 +273,12 @@ impl Deployment for BedrockProvider {
         "bedrock"
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -411,10 +411,10 @@ impl ChatProvider for BedrockProvider {
                                             DeltaMessage {
                                                 role: None,
                                                 content: None,
-                                                tool_calls: Some(vec![litellm_core::ToolCall {
+                                                tool_calls: Some(vec![rustllm_core::ToolCall {
                                                     tool_type: "function".into(),
                                                     id: String::new(),
-                                                    function: litellm_core::FunctionCall {
+                                                    function: rustllm_core::FunctionCall {
                                                         name: String::new(),
                                                         arguments: input.to_string(),
                                                     },
@@ -484,7 +484,7 @@ impl ChatProvider for BedrockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::{ChatRequest, FunctionCall, Message, Tool, ToolCall};
+    use rustllm_core::{ChatRequest, FunctionCall, Message, Tool, ToolCall};
 
     fn provider() -> BedrockProvider {
         BedrockProvider::new(
@@ -538,7 +538,7 @@ mod tests {
         let mut r = ChatRequest::new("m", vec![Message::user("?"), assistant, tool]);
         r.tools = Some(vec![Tool {
             tool_type: "function".into(),
-            function: litellm_core::Function {
+            function: rustllm_core::Function {
                 name: "f".into(),
                 description: Some("d".into()),
                 parameters: Some(json!({"type": "object"})),

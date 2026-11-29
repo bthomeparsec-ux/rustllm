@@ -27,7 +27,7 @@ pub fn fire_callbacks(urls: &[String], log: &crate::logs::RequestLog) {
         let url = url.clone();
         let body = body.clone();
         tokio::spawn(async move {
-            let client = litellm_providers::shared_client();
+            let client = rustllm_providers::shared_client();
             let _ = client
                 .post(&url)
                 .header("content-type", "application/json")

@@ -1,4 +1,4 @@
-use litellm_proxy::build_app;
+use rustllm_proxy::build_app;
 use std::net::SocketAddr;
 
 #[tokio::main]
@@ -35,11 +35,11 @@ async fn main() {
         .or_else(|| std::env::var("LITELLM_HOST").ok().and_then(|h| h.parse().ok()))
         .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
 
-    let state = match litellm_proxy::load_state_from_file(&config_path) {
+    let state = match rustllm_proxy::load_state_from_file(&config_path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to load config `{config_path}`: {e}");
-            eprintln!("usage: litellm-proxy --config config.yaml --port 4000");
+            eprintln!("usage: rustllm-proxy --config config.yaml --port 4000");
             std::process::exit(1);
         }
     };

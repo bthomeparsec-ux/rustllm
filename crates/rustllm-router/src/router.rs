@@ -1,5 +1,5 @@
 use crate::config::ProxyConfig;
-use litellm_core::{
+use rustllm_core::{
     ChatCompletionResponse, ChatProvider, ChatRequest, LiteLLMError, Result, StreamEvent, Usage,
 };
 use futures::StreamExt;
@@ -37,7 +37,7 @@ pub struct Router {
     latency: Mutex<HashMap<String, f64>>,
     strategy: RoutingStrategy,
     fallbacks: HashMap<String, Vec<String>>,
-    pub settings: crate::config::LitellmSettings,
+    pub settings: crate::config::RustLLMSettings,
     cooldown_secs: u64,
     allowed_fails: u32,
     state: Mutex<HashMap<String, DeployState>>,
@@ -86,14 +86,14 @@ impl Router {
         let mut deployments: HashMap<String, Vec<Arc<dyn ChatProvider>>> = HashMap::new();
         let mut weights: HashMap<String, u32> = HashMap::new();
         for m in &cfg.model_list {
-            let key = m.litellm_params.resolve_key();
+            let key = m.rustllm_params.resolve_key();
             let provider = crate::construct_provider(
-                &m.litellm_params.model,
-                m.litellm_params.api_base.as_deref(),
+                &m.rustllm_params.model,
+                m.rustllm_params.api_base.as_deref(),
                 &key,
-                &m.litellm_params.extra,
+                &m.rustllm_params.extra,
             );
-            if let Some(w) = m.litellm_params.extra.get("weight").and_then(|v| v.as_u64()) {
+            if let Some(w) = m.rustllm_params.extra.get("weight").and_then(|v| v.as_u64()) {
                 weights.insert(provider.id(), w as u32);
             }
             deployments
@@ -107,7 +107,7 @@ impl Router {
             latency: Mutex::new(HashMap::new()),
             strategy: RoutingStrategy::parse(cfg.router_settings.routing_strategy.as_deref()),
             fallbacks: cfg.fallback_map(),
-            settings: cfg.litellm_settings.clone(),
+            settings: cfg.rustllm_settings.clone(),
             cooldown_secs: cfg.router_settings.cooldown_time_seconds.unwrap_or(60),
             allowed_fails: cfg.router_settings.allowed_fails.unwrap_or(3),
             state: Mutex::new(HashMap::new()),
@@ -370,8 +370,8 @@ impl Router {
 
     pub async fn embeddings(
         &self,
-        req: &litellm_core::EmbeddingRequest,
-    ) -> Result<litellm_core::EmbeddingResponse> {
+        req: &rustllm_core::EmbeddingRequest,
+    ) -> Result<rustllm_core::EmbeddingResponse> {
         let dep = self
             .deployments
             .lock()
@@ -441,7 +441,7 @@ impl Router {
     }
 
     pub fn usage_cost(&self, model: &str, usage: &Usage) -> f64 {
-        litellm_core::cost(model, usage.prompt_tokens, usage.completion_tokens)
+        rustllm_core::cost(model, usage.prompt_tokens, usage.completion_tokens)
     }
 }
 
@@ -451,7 +451,7 @@ fn adjust_model(ev: StreamEvent, model: &str, first: bool) -> StreamEvent {
             c.model = model.to_string();
             if first {
                 if let Some(choice) = c.choices.first_mut() {
-                    choice.delta.role = Some(litellm_core::Role::Assistant);
+                    choice.delta.role = Some(rustllm_core::Role::Assistant);
                 }
             }
             StreamEvent::Chunk(c)
@@ -462,7 +462,7 @@ fn adjust_model(ev: StreamEvent, model: &str, first: bool) -> StreamEvent {
 
 #[cfg(test)]
 pub(crate) mod mock {
-    use litellm_core::{
+    use rustllm_core::{
         ChatCompletionResponse, ChatProvider, ChatRequest, Deployment, EmbeddingRequest,
         EmbeddingResponse, LiteLLMError, Result, StreamEvent, Usage,
     };
@@ -522,9 +522,9 @@ pub(crate) mod mock {
                     object: "chat.completion".into(),
                     created: 0,
                     model: self.model.clone(),
-                    choices: vec![litellm_core::ChatCompletionChoice {
+                    choices: vec![rustllm_core::ChatCompletionChoice {
                         index: 0,
-                        message: litellm_core::Message::assistant(format!("from {}", req.model)),
+                        message: rustllm_core::Message::assistant(format!("from {}", req.model)),
                         finish_reason: Some("stop".into()),
                     }],
                     usage: Usage { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
@@ -578,7 +578,7 @@ pub(crate) fn router_with_full(
         latency: Mutex::new(HashMap::new()),
         strategy,
         fallbacks: fallbacks.into_iter().collect(),
-        settings: crate::config::LitellmSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms, banned_words: Vec::new() , ..Default::default() },
+        settings: crate::config::RustLLMSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms, banned_words: Vec::new() , ..Default::default() },
         cooldown_secs: 0,
         allowed_fails,
         state: Mutex::new(HashMap::new()),
@@ -589,7 +589,7 @@ pub(crate) fn router_with_full(
 mod router_behavior_tests {
     use super::mock::*;
     use super::*;
-    use litellm_core::Message;
+    use rustllm_core::Message;
 
     #[tokio::test]
     async fn fallback_switches_to_healthy_deployment() {
@@ -781,7 +781,7 @@ mod router_behavior_tests {
         let router = router_with(vec![], vec![], 0, 3, None);
         assert!(!router.has_model("live"));
         let dep = MockProvider::arc("live", 0);
-        router.add_deployment("live", dep.clone() as Arc<dyn litellm_core::ChatProvider>, Some(2));
+        router.add_deployment("live", dep.clone() as Arc<dyn rustllm_core::ChatProvider>, Some(2));
         assert!(router.has_model("live"));
         assert_eq!(router.deployment_count("live"), 1);
         let info = router.deployment_info("live");
@@ -807,7 +807,7 @@ mod router_behavior_tests {
 mod config_tests {
     use super::*;
     use crate::config::ProxyConfig;
-    use litellm_core::Message;
+    use rustllm_core::Message;
 
     #[tokio::test]
     async fn config_weights_flow_into_router() {
@@ -815,7 +815,7 @@ mod config_tests {
             r#"
 model_list:
   - model_name: m
-    litellm_params:
+    rustllm_params:
       model: openai/m
       api_key: test
       api_base: http://127.0.0.1:9/v1
@@ -836,7 +836,7 @@ model_list:
             r#"
 model_list:
   - model_name: m
-    litellm_params:
+    rustllm_params:
       model: openai/m
       api_key: test
 router_settings:

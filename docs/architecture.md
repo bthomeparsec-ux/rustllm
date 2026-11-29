@@ -13,27 +13,27 @@
 
 ```
 crates/
-├── litellm-core       # Types (OpenAI wire format), errors, pricing catalog
-├── litellm-providers  # OpenAI/Azure, Anthropic, Gemini adapters + SSE parser
-├── litellm-router     # config.yaml parsing, deployments, fallbacks, retries, cooldowns
-├── litellm-proxy      # axum server: auth, virtual keys, budgets, spend, endpoints
-└── server             # the `litellm-proxy` binary + CLI
+├── rustllm-core       # Types (OpenAI wire format), errors, pricing catalog
+├── rustllm-providers  # OpenAI/Azure, Anthropic, Gemini adapters + SSE parser
+├── rustllm-router     # config.yaml parsing, deployments, fallbacks, retries, cooldowns
+├── rustllm-proxy      # axum server: auth, virtual keys, budgets, spend, endpoints
+└── server             # the `rustllm-proxy` binary + CLI
 ```
 
 Dependency flow (strictly one-directional):
 
 ```
-server ──▶ litellm-proxy ──▶ litellm-router ──▶ litellm-providers ──▶ litellm-core
+server ──▶ rustllm-proxy ──▶ rustllm-router ──▶ rustllm-providers ──▶ rustllm-core
 ```
 
-## litellm-core
+## rustllm-core
 
 - `types.rs` — `Message`, `Role`, `MessageContent` (string or multi-part), `ToolCall`, `ChatCompletionRequest/Response/Chunk`, `EmbeddingRequest/Response`, `Usage`, `StreamEvent`.
 - `error.rs` — `LiteLLMError` with `http_status()` and `error_type()` mapping, `ErrorBody` for OpenAI-shaped error JSON, id/time helpers.
 - `catalog.rs` — embedded pricing catalog + model-name normalization (`anthropic/claude-x` → `claude-x`).
 - `provider.rs` — the `ChatProvider` / `Deployment` traits every adapter implements; `Deployment::cost()` computes spend.
 
-## litellm-providers
+## rustllm-providers
 
 - `sse.rs` — a dependency-free SSE byte-stream parser (`data:` line extraction with buffering).
 - `openai.rs` — OpenAI + Azure (deployment URL + `api-version`) + any OpenAI-compatible base URL (vLLM, Ollama, Groq, Together, DeepSeek, ...). Streaming adds `stream_options.include_usage`.
@@ -41,19 +41,19 @@ server ──▶ litellm-proxy ──▶ litellm-router ──▶ litellm-provid
 - `gemini.rs` — `contents`/`systemInstruction` translation, `streamGenerateContent?alt=sse` streaming.
 - `lib.rs` — `from_model_string()` factory parsing litellm model strings (`provider/model@base`).
 
-## litellm-router
+## rustllm-router
 
-- `config.rs` — the config.yaml subset: `model_list`, `litellm_settings` (`num_retries`, `request_timeout_ms`), `router_settings` (`fallbacks`, `allowed_fails`, `cooldown_time_seconds`), `general_settings` (`master_key`). `api_key_env` resolves keys from environment at load time.
+- `config.rs` — the config.yaml subset: `model_list`, `rustllm_settings` (`num_retries`, `request_timeout_ms`), `router_settings` (`fallbacks`, `allowed_fails`, `cooldown_time_seconds`), `general_settings` (`master_key`). `api_key_env` resolves keys from environment at load time.
 - `router.rs` — candidate chain construction: primary deployments (shuffled), then fallback models; per-deployment fail counters with cooldown after `allowed_fails`; timeout enforcement via `tokio::time::timeout`; streaming fallback (a deployment erroring before yielding any event moves to the next candidate).
 
-## litellm-proxy
+## rustllm-proxy
 
 - `keys.rs` — master key + virtual keys (`max_budget`, `models` allowlist, `rpm_limit`, `blocked`, `expires_at`), `SpendTracker` (spend/tokens/requests per key + 60s RPM windows).
 - `routes.rs` — axum handlers (see [api-reference.md](api-reference.md)), request parsing with unknown-field pass-through (`extra`), SSE response streaming with keep-alive.
 
 ## server
 
-`litellm-proxy` binary: `--config/-c`, `--port/-p`, `--host` with env fallbacks (`LITELLM_CONFIG_FILE_PATH`, `LITELLM_PORT`, `LITELLM_HOST`). Binds loopback by default.
+`rustllm-proxy` binary: `--config/-c`, `--port/-p`, `--host` with env fallbacks (`LITELLM_CONFIG_FILE_PATH`, `LITELLM_PORT`, `LITELLM_HOST`). Binds loopback by default.
 
 ## Request lifecycle (non-streaming)
 

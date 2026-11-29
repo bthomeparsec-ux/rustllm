@@ -1,12 +1,12 @@
 [package]
-name = "litellm-router"
+name = "rustllm-router"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-litellm-core = { path = "../litellm-core" }
-litellm-providers = { path = "../litellm-providers" }
+rustllm-core = { path = "../rustllm-core" }
+rustllm-providers = { path = "../rustllm-providers" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

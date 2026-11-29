@@ -2,7 +2,7 @@
 //! (litellm's `cache: true`). Keyed by a hash of model + messages +
 //! temperature/top_p/max_tokens; entries expire after the configured TTL.
 
-use litellm_core::ChatRequest;
+use rustllm_core::ChatRequest;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -81,11 +81,11 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::{Message, Role};
+    use rustllm_core::{Message, Role};
 
     fn req(model: &str, text: &str) -> ChatRequest {
         let mut r = ChatRequest::new(model.to_string(), vec![Message { role: Role::User, content: None, name: None, tool_calls: None, tool_call_id: None }]);
-        r.messages[0].content = Some(litellm_core::MessageContent::Text(text.to_string()));
+        r.messages[0].content = Some(rustllm_core::MessageContent::Text(text.to_string()));
         r
     }
 

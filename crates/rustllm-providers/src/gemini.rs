@@ -1,7 +1,7 @@
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, now_secs, ChatCompletionChoice, ChatCompletionChunk, ChatCompletionResponse, ChatProvider, ChatRequest,
     Deployment, EmbeddingRequest, EmbeddingResponse, LiteLLMError, Message, MessageContent, Role,
     StreamEvent, Usage,
@@ -146,12 +146,12 @@ impl Deployment for GeminiProvider {
         "gemini"
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -232,9 +232,9 @@ impl ChatProvider for GeminiProvider {
                     object: "chat.completion.chunk".into(),
                     created: now_secs(),
                     model: model.clone(),
-                    choices: vec![litellm_core::ChatCompletionChunkChoice {
+                    choices: vec![rustllm_core::ChatCompletionChunkChoice {
                         index: 0,
-                        delta: litellm_core::DeltaMessage { role: None, content: Some(content), tool_calls: None },
+                        delta: rustllm_core::DeltaMessage { role: None, content: Some(content), tool_calls: None },
                         finish_reason: None,
                     }],
                     usage: None,
@@ -256,7 +256,7 @@ impl ChatProvider for GeminiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::Message;
+    use rustllm_core::Message;
 
     fn provider() -> GeminiProvider {
         GeminiProvider::with_base("gemini-test", "http://127.0.0.1:9/v1beta", "k")

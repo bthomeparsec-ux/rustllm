@@ -8,11 +8,11 @@ use axum::{
     Json, Router as AxumRouter,
 };
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     ChatRequest, EmbeddingRequest, ErrorBody, LiteLLMError, Message,
     StreamEvent, Usage,
 };
-use litellm_router::{ProxyConfig, Router};
+use rustllm_router::{ProxyConfig, Router};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
@@ -134,7 +134,7 @@ pub fn parse_chat_request(body: &Value) -> Result<ChatRequest, LiteLLMError> {
 /// route so limits cannot be bypassed via a secondary endpoint.
 /// Reserves a parallel slot; callers must `finish_parallel` on every path.
 fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> {
-    let global_rpm = state.config.litellm_settings.global_max_requests_per_minute;
+    let global_rpm = state.config.rustllm_settings.global_max_requests_per_minute;
     if let Some(limit) = global_rpm {
         if !state.spend.check_rpm(GLOBAL_RPM_KEY, limit) {
             return Err(key_error_response(&KeyError::RpmExceeded(limit)));
@@ -164,7 +164,7 @@ fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> 
         }
         return Err(key_error_response(&e));
     }
-    if let Some(max) = state.config.litellm_settings.global_max_budget {
+    if let Some(max) = state.config.rustllm_settings.global_max_budget {
         let (global, _, _) = state.spend.global_spend();
         if global > max {
             if state.keys.get(api_key).is_some() {
@@ -195,13 +195,13 @@ async fn chat_completions(
         Ok(r) => r,
         Err(e) => return error_response(&e),
     };
-    let request_id = litellm_core::gen_id("chatcmpl");
+    let request_id = rustllm_core::gen_id("chatcmpl");
     let started = std::time::Instant::now();
 
     if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
         return key_error_response(&e);
     }
-    if let Err(e) = crate::guardrails::check_banned_words(&req, &state.config.litellm_settings.banned_words) {
+    if let Err(e) = crate::guardrails::check_banned_words(&req, &state.config.rustllm_settings.banned_words) {
         state.metrics.inc_counter("rustllm_requests_total", &[("status", "400"), ("model", &req.model)]);
         state.metrics.inc_counter("rustllm_guardrail_blocks_total", &[]);
         return error_response(&e);
@@ -214,7 +214,7 @@ async fn chat_completions(
         state.metrics.inc_counter("rustllm_requests_total", &[("status", "404"), ("model", &req.model)]);
         state.logs.record(crate::logs::RequestLog {
             request_id,
-            timestamp: litellm_core::now_secs(),
+            timestamp: rustllm_core::now_secs(),
             key: mask_key(&api_key),
             key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
             model: req.model.clone(),
@@ -239,7 +239,7 @@ async fn chat_completions(
         state.spend.finish_parallel(&api_key);
         let log = crate::logs::RequestLog {
             request_id,
-            timestamp: litellm_core::now_secs(),
+            timestamp: rustllm_core::now_secs(),
             key: mask_key(&api_key),
             key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
             model: req.model.clone(),
@@ -251,7 +251,7 @@ async fn chat_completions(
             stream: false,
         };
         state.logs.record(log.clone());
-        crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+        crate::callbacks::fire_callbacks(&state.config.rustllm_settings.callbacks, &log);
         axum::Json(cached).into_response()
     } else {
         match state.router.chat(&req).await {
@@ -269,7 +269,7 @@ async fn chat_completions(
                 state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &resp.model)]);
                 let log = crate::logs::RequestLog {
                     request_id: request_id.clone(),
-                    timestamp: litellm_core::now_secs(),
+                    timestamp: rustllm_core::now_secs(),
                     key: mask_key(&api_key),
                     key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
                     model: resp.model.clone(),
@@ -284,7 +284,7 @@ async fn chat_completions(
                     state.cache.put(&req, &v);
                 }
                 state.logs.record(log.clone());
-                crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+                crate::callbacks::fire_callbacks(&state.config.rustllm_settings.callbacks, &log);
                 crate::persist::persist_if_configured(&state);
                 Json(resp).into_response()
             }
@@ -294,7 +294,7 @@ async fn chat_completions(
                 state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &req.model)]);
                 let log = crate::logs::RequestLog {
                     request_id: request_id.clone(),
-                    timestamp: litellm_core::now_secs(),
+                    timestamp: rustllm_core::now_secs(),
                     key: mask_key(&api_key),
                     key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
                     model: req.model.clone(),
@@ -306,7 +306,7 @@ async fn chat_completions(
                     stream: false,
                 };
                 state.logs.record(log.clone());
-                crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+                crate::callbacks::fire_callbacks(&state.config.rustllm_settings.callbacks, &log);
                 error_response(&e)
             }
         }
@@ -374,7 +374,7 @@ async fn stream_response(
         state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
         state.logs.record(crate::logs::RequestLog {
             request_id,
-            timestamp: litellm_core::now_secs(),
+            timestamp: rustllm_core::now_secs(),
             key: mask_key(&api_key),
             key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
             model: model.clone(),
@@ -446,7 +446,7 @@ async fn list_models(
     }
     let data: Vec<Value> = names
         .into_iter()
-        .map(|id| json!({"id": id, "object": "model", "owned_by": "litellm-rs"}))
+        .map(|id| json!({"id": id, "object": "model", "owned_by": "rustllm"}))
         .collect();
     Json(json!({"object": "list", "data": data})).into_response()
 }
@@ -495,11 +495,11 @@ async fn anthropic_messages(
     }
 
     // translate anthropic body -> ChatRequest
-    let mut messages: Vec<litellm_core::Message> = Vec::new();
+    let mut messages: Vec<rustllm_core::Message> = Vec::new();
     if let Some(system) = body["system"].as_str() {
-        messages.push(litellm_core::Message {
-            role: litellm_core::Role::System,
-            content: Some(litellm_core::MessageContent::Text(system.to_string())),
+        messages.push(rustllm_core::Message {
+            role: rustllm_core::Role::System,
+            content: Some(rustllm_core::MessageContent::Text(system.to_string())),
             name: None,
             tool_calls: None,
             tool_call_id: None,
@@ -516,8 +516,8 @@ async fn anthropic_messages(
     };
     for m in &raw_msgs {
         let role = match m["role"].as_str().unwrap_or("user") {
-            "assistant" => litellm_core::Role::Assistant,
-            _ => litellm_core::Role::User,
+            "assistant" => rustllm_core::Role::Assistant,
+            _ => rustllm_core::Role::User,
         };
         let text = match &m["content"] {
             Value::String(s) => s.clone(),
@@ -528,9 +528,9 @@ async fn anthropic_messages(
                 .join("\n"),
             _ => String::new(),
         };
-        messages.push(litellm_core::Message {
+        messages.push(rustllm_core::Message {
             role,
-            content: Some(litellm_core::MessageContent::Text(text)),
+            content: Some(rustllm_core::MessageContent::Text(text)),
             name: None,
             tool_calls: None,
             tool_call_id: None,
@@ -542,7 +542,7 @@ async fn anthropic_messages(
     req.stream = false;
 
     let started = std::time::Instant::now();
-    let request_id = litellm_core::gen_id("msg");
+    let request_id = rustllm_core::gen_id("msg");
     match state.router.chat(&req).await {
         Ok(resp) => {
             let cost = state.router.usage_cost(&model, &resp.usage);
@@ -569,7 +569,7 @@ async fn anthropic_messages(
             });
             let log = crate::logs::RequestLog {
                 request_id,
-                timestamp: litellm_core::now_secs(),
+                timestamp: rustllm_core::now_secs(),
                 key: mask_key(&api_key),
                 key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
                 model: resp.model.clone(),
@@ -581,7 +581,7 @@ async fn anthropic_messages(
                 stream: false,
             };
             state.logs.record(log.clone());
-            crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+            crate::callbacks::fire_callbacks(&state.config.rustllm_settings.callbacks, &log);
             crate::persist::persist_if_configured(&state);
             Json(out).into_response()
         }
@@ -886,19 +886,19 @@ async fn model_new(
     if !state.keys.is_master(&api_key) {
         return auth_error(Some(&api_key));
     }
-    let cfg: litellm_router::ModelDeploymentConfig = match serde_json::from_value(body) {
+    let cfg: rustllm_router::ModelDeploymentConfig = match serde_json::from_value(body) {
         Ok(c) => c,
         Err(e) => return error_response(&LiteLLMError::BadRequest(format!("bad model config: {e}"))),
     };
-    let key = cfg.litellm_params.resolve_key();
-    let provider = litellm_router::construct_provider(
-        &cfg.litellm_params.model,
-        cfg.litellm_params.api_base.as_deref(),
+    let key = cfg.rustllm_params.resolve_key();
+    let provider = rustllm_router::construct_provider(
+        &cfg.rustllm_params.model,
+        cfg.rustllm_params.api_base.as_deref(),
         &key,
-        &cfg.litellm_params.extra,
+        &cfg.rustllm_params.extra,
     );
     let weight = cfg
-        .litellm_params
+        .rustllm_params
         .extra
         .get("weight")
         .and_then(|v| v.as_u64())

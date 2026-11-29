@@ -2,7 +2,7 @@ use crate::sse::SseStream;
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, ChatCompletionChunk, ChatCompletionResponse, ChatProvider, ChatRequest, Deployment,
     EmbeddingRequest, EmbeddingResponse, LiteLLMError, StreamEvent, Usage,
 };
@@ -125,12 +125,12 @@ impl Deployment for OpenAiProvider {
         if self.api_version.is_some() { "azure" } else { "openai" }
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -257,7 +257,7 @@ impl ChatProvider for OpenAiProvider {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
         {
-            return Err(litellm_core::LiteLLMError::BadRequest(
+            return Err(rustllm_core::LiteLLMError::BadRequest(
                 "invalid passthrough path".into(),
             ));
         }
@@ -308,7 +308,7 @@ impl ChatProvider for OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::{ChatRequest, Message};
+    use rustllm_core::{ChatRequest, Message};
 
     #[test]
     fn serializes_only_set_fields() {
@@ -352,7 +352,7 @@ mod tests {
         let p = OpenAiProvider::new("gpt-4o", "http://127.0.0.1:9/v1", "k");
         assert!(p.cost_per_1k_input().unwrap_or(0.0) > 0.0);
         assert!(p.cost_per_1k_output().unwrap_or(0.0) > 0.0);
-        let usage = litellm_core::Usage { prompt_tokens: 1000, completion_tokens: 1000, total_tokens: 2000 };
+        let usage = rustllm_core::Usage { prompt_tokens: 1000, completion_tokens: 1000, total_tokens: 2000 };
         assert!(p.cost(&usage) > 0.0);
     }
 }

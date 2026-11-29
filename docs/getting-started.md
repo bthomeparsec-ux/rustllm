@@ -21,11 +21,11 @@ Create `config.yaml` (see [configuration.md](configuration.md)):
 ```yaml
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_key_env: OPENAI_API_KEY
   - model_name: claude-sonnet
-    litellm_params:
+    rustllm_params:
       model: anthropic/claude-sonnet-4-5
       api_key_env: ANTHROPIC_API_KEY
 
@@ -87,4 +87,4 @@ Use the returned `sk-...` key like a normal API key; it is now scoped to `gpt-4o
 | `LITELLM_PORT` / `LITELLM_HOST` | bind address fallbacks |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | provider credentials |
 | `OPENAI_BASE_URL` | default base URL for the `openai/` provider tag |
-| `RUST_LOG` | tracing filter (e.g. `debug,litellm_router=trace`) |
+| `RUST_LOG` | tracing filter (e.g. `debug,rustllm_router=trace`) |

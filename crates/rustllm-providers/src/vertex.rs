@@ -5,7 +5,7 @@
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, now_secs, ChatCompletionChunk, ChatCompletionChunkChoice, ChatCompletionResponse,
     ChatProvider, ChatRequest, DeltaMessage, Deployment, EmbeddingRequest, EmbeddingResponse,
     LiteLLMError, StreamEvent, Usage,
@@ -79,12 +79,12 @@ impl Deployment for VertexProvider {
         "vertex_ai"
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -195,7 +195,7 @@ impl ChatProvider for VertexProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::Message;
+    use rustllm_core::Message;
     use serde_json::json;
 
     fn provider() -> VertexProvider {

@@ -27,7 +27,7 @@ Constructed via the `azure` variant in the adapter (URL shape `{resource}/openai
 ## AWS Bedrock (`bedrock/` tag) — Converse API
 
 - Endpoint: `https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse` (+ `/converse-stream`), signed with **SigV4** implemented from scratch and verified against the official AWS SigV4 test suite vectors (get-vanilla, post-vanilla, get-vanilla-query-order-key-case, get-utf8).
-- Credentials from `litellm_params` extras or env: `aws_region`/`AWS_REGION`, `aws_access_key_id`/`AWS_ACCESS_KEY_ID`, `aws_secret_access_key`/`AWS_SECRET_ACCESS_KEY`, optional `aws_session_token`/`AWS_SESSION_TOKEN`.
+- Credentials from `rustllm_params` extras or env: `aws_region`/`AWS_REGION`, `aws_access_key_id`/`AWS_ACCESS_KEY_ID`, `aws_secret_access_key`/`AWS_SECRET_ACCESS_KEY`, optional `aws_session_token`/`AWS_SESSION_TOKEN`.
 - Request translation: system → `system[]`, user text/parts → text blocks, assistant `tool_calls` → `toolUse` blocks, `tool` role → `toolResult` blocks, tools → `toolConfig.toolSpec` (JSON schema), params → `inferenceConfig.{maxTokens, temperature, topP}`.
 - Response translation: text + `toolUse` blocks → content/tool_calls; `stopReason` `end_turn→stop`, `max_tokens→length`, `tool_use→tool_calls`; `usage.{inputTokens, outputTokens}`.
 - Streaming: `/converse-stream` uses the AWS **event-stream** binary framing (incremental decoder, length-prefixed frames); events `messageStart`, `contentBlockDelta` (text and toolUse input deltas), `messageStop`, `metadata` (usage) are normalized to OpenAI chunks.
@@ -35,7 +35,7 @@ Constructed via the `azure` variant in the adapter (URL shape `{resource}/openai
 ```yaml
 model_list:
   - model_name: bedrock-claude
-    litellm_params:
+    rustllm_params:
       model: bedrock/anthropic.claude-3-sonnet-20240229-v1:0
       aws_region: us-east-1
       aws_access_key_id: ${AWS_ACCESS_KEY_ID}
@@ -51,6 +51,6 @@ model_list:
 
 ## Extending with a new provider
 
-1. Implement `Deployment` (id/model/provider tags, cost hints) and `ChatProvider` (`chat`, `stream`, `embeddings`) in `litellm-providers`.
+1. Implement `Deployment` (id/model/provider tags, cost hints) and `ChatProvider` (`chat`, `stream`, `embeddings`) in `rustllm-providers`.
 2. Add the tag + default base URL to `from_model_string()` in `lib.rs`.
 3. Add wire-translation unit tests (see `tests/` sections in each adapter) and a loopback e2e test if the provider streams.

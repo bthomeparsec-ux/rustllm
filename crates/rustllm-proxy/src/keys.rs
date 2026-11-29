@@ -121,7 +121,7 @@ impl KeyStore {
             return Err(KeyError::Blocked);
         }
         if let Some(exp) = vk.expires_at {
-            if litellm_core::now_secs() > exp {
+            if rustllm_core::now_secs() > exp {
                 return Err(KeyError::Expired);
             }
         }
@@ -218,7 +218,7 @@ impl KeyStore {
             return Err(KeyError::Blocked);
         }
         if let Some(exp) = vk.expires_at {
-            if litellm_core::now_secs() > exp {
+            if rustllm_core::now_secs() > exp {
                 return Err(KeyError::Expired);
             }
         }
@@ -533,7 +533,7 @@ mod update_and_parallel_tests {
             store.authenticate(Some(&vk.key), "m"),
             Err(KeyError::Expired)
         ));
-        let future = litellm_core::now_secs() + 3600;
+        let future = rustllm_core::now_secs() + 3600;
         store.update(&vk.key, &KeyPatch { expires_at: Some(future), ..Default::default() });
         assert!(store.authenticate(Some(&vk.key), "m").is_ok());
     }

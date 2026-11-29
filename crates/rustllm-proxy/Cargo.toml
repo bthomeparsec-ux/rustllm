@@ -1,13 +1,13 @@
 [package]
-name = "litellm-proxy"
+name = "rustllm-proxy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-litellm-core = { path = "../litellm-core" }
-litellm-router = { path = "../litellm-router" }
-litellm-providers = { path = "../litellm-providers" }
+rustllm-core = { path = "../rustllm-core" }
+rustllm-router = { path = "../rustllm-router" }
+rustllm-providers = { path = "../rustllm-providers" }
 tokio = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }

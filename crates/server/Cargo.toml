@@ -5,13 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "litellm-proxy"
+name = "rustllm-proxy"
 path = "src/main.rs"
 
 [dependencies]
-litellm-core = { path = "../litellm-core" }
-litellm-proxy = { path = "../litellm-proxy" }
-litellm-router = { path = "../litellm-router" }
+rustllm-core = { path = "../rustllm-core" }
+rustllm-proxy = { path = "../rustllm-proxy" }
+rustllm-router = { path = "../rustllm-router" }
 tokio = { workspace = true }
 axum = { workspace = true }
 serde_yaml = { workspace = true }

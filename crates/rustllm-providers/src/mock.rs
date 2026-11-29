@@ -1,10 +1,10 @@
 //! Mock provider (litellm's `mock_response`): returns a canned completion
 //! without any network traffic. Useful for testing, demos and load tests.
 
-use litellm_core::error::Result;
-use litellm_core::provider::{final_chunk, Deployment};
-use litellm_core::StreamEvent;
-use litellm_core::{
+use rustllm_core::error::Result;
+use rustllm_core::provider::{final_chunk, Deployment};
+use rustllm_core::StreamEvent;
+use rustllm_core::{
     ChatCompletionResponse, ChatProvider, ChatRequest, EmbeddingRequest, EmbeddingResponse,
     Role, Usage,
 };
@@ -49,15 +49,15 @@ impl Deployment for MockProvider {
 impl ChatProvider for MockProvider {
     async fn chat(&self, req: &ChatRequest) -> Result<ChatCompletionResponse> {
         Ok(ChatCompletionResponse {
-            id: litellm_core::gen_id("chatcmpl-mock"),
+            id: rustllm_core::gen_id("chatcmpl-mock"),
             object: "chat.completion".into(),
-            created: litellm_core::now_secs(),
+            created: rustllm_core::now_secs(),
             model: self.model.clone(),
-            choices: vec![litellm_core::ChatCompletionChoice {
+            choices: vec![rustllm_core::ChatCompletionChoice {
                 index: 0,
-                message: litellm_core::Message {
+                message: rustllm_core::Message {
                     role: Role::Assistant,
-                    content: Some(litellm_core::MessageContent::Text(self.response.clone())),
+                    content: Some(rustllm_core::MessageContent::Text(self.response.clone())),
                     name: None,
                     tool_calls: None,
                     tool_call_id: None,
@@ -72,19 +72,19 @@ impl ChatProvider for MockProvider {
         &self,
         req: &ChatRequest,
     ) -> Pin<Box<dyn futures::Stream<Item = Result<StreamEvent>> + Send>> {
-        let id = litellm_core::gen_id("chatcmpl-mock");
+        let id = rustllm_core::gen_id("chatcmpl-mock");
         let model = self.model.clone();
         let usage = self.usage(req);
         let text = self.response.clone();
         let s = futures::stream::iter(vec![
-            Ok(StreamEvent::Chunk(litellm_core::ChatCompletionChunk {
+            Ok(StreamEvent::Chunk(rustllm_core::ChatCompletionChunk {
                 id: id.clone(),
                 object: "chat.completion.chunk".into(),
-                created: litellm_core::now_secs(),
+                created: rustllm_core::now_secs(),
                 model: model.clone(),
-                choices: vec![litellm_core::ChatCompletionChunkChoice {
+                choices: vec![rustllm_core::ChatCompletionChunkChoice {
                     index: 0,
-                    delta: litellm_core::DeltaMessage {
+                    delta: rustllm_core::DeltaMessage {
                         role: Some(Role::Assistant),
                         content: Some(text),
                         tool_calls: None,
@@ -105,8 +105,8 @@ impl ChatProvider for MockProvider {
             _ => 1,
         };
         let dim = 8usize;
-        let data: Vec<litellm_core::Embedding> = (0..n)
-            .map(|i| litellm_core::Embedding {
+        let data: Vec<rustllm_core::Embedding> = (0..n)
+            .map(|i| rustllm_core::Embedding {
                 object: "embedding".into(),
                 index: i as u32,
                 embedding: (0..dim).map(|j| j as f32 + i as f32).collect(),

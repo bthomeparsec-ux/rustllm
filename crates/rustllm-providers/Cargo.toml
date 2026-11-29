@@ -1,11 +1,11 @@
 [package]
-name = "litellm-providers"
+name = "rustllm-providers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-litellm-core = { path = "../litellm-core" }
+rustllm-core = { path = "../rustllm-core" }
 tokio = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

@@ -17,9 +17,9 @@ ui/                          # TypeScript source (npm project)
   src/dom.ts                 # DOM/render helpers (all HTML-escaped)
   src/charts.ts              # dependency-free SVG charts
   src/styles.css             # design system
-  build.mjs                  # esbuild -> ../crates/litellm-proxy/src/ui-assets/
-crates/litellm-proxy/src/ui-assets/   # committed build output (app.js, app.css)
-crates/litellm-proxy/src/ui.rs        # serves shell + bundle at /ui
+  build.mjs                  # esbuild -> ../crates/rustllm-proxy/src/ui-assets/
+crates/rustllm-proxy/src/ui-assets/   # committed build output (app.js, app.css)
+crates/rustllm-proxy/src/ui.rs        # serves shell + bundle at /ui
 ```
 
 Rebuild the frontend with `npm install && npm run build` inside `ui/` (type

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 pub struct ProxyConfig {
     #[serde(default)]
     pub model_list: Vec<ModelDeploymentConfig>,
-    #[serde(default)]
-    pub litellm_settings: LitellmSettings,
+    #[serde(default, alias = "litellm_settings")]
+    pub rustllm_settings: RustLLMSettings,
     #[serde(default)]
     pub router_settings: RouterSettings,
     #[serde(default)]
@@ -17,11 +17,12 @@ pub struct ProxyConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelDeploymentConfig {
     pub model_name: String,
-    pub litellm_params: LitellmParams,
+    #[serde(alias = "litellm_params")]
+    pub rustllm_params: RustLLMParams,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct LitellmParams {
+pub struct RustLLMParams {
     pub model: String,
     #[serde(default)]
     pub api_base: Option<String>,
@@ -36,7 +37,7 @@ pub struct LitellmParams {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
-impl LitellmParams {
+impl RustLLMParams {
     pub fn resolve_key(&self) -> String {
         if let Some(k) = &self.api_key {
             return k.clone();
@@ -57,7 +58,7 @@ impl LitellmParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-pub struct LitellmSettings {
+pub struct RustLLMSettings {
     #[serde(default)]
     pub drop_params: bool,
     #[serde(default)]
@@ -135,7 +136,7 @@ mod tests {
             r#"
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_key_env: OPENAI_API_KEY
 router_settings:
@@ -183,14 +184,14 @@ mod edge_case_tests {
     #[test]
     fn missing_litellm_model_field_errors() {
         let r = ProxyConfig::from_yaml_str(
-            "model_list:\n  - model_name: m\n    litellm_params:\n      api_key: k\n",
+            "model_list:\n  - model_name: m\n    rustllm_params:\n      api_key: k\n",
         );
         assert!(r.is_err(), "model is required");
     }
 
     #[test]
     fn key_resolution_priority() {
-        let mk = |api_key: Option<&str>, env: Option<&str>| LitellmParams {
+        let mk = |api_key: Option<&str>, env: Option<&str>| RustLLMParams {
             model: "m".into(),
             api_base: None,
             api_key: api_key.map(|s| s.to_string()),
@@ -229,21 +230,21 @@ router_settings:
     #[test]
     fn banned_words_parse() {
         let cfg = ProxyConfig::from_yaml_str(
-            "litellm_settings:\n  banned_words: [alpha, \"beta gamma\"]\n",
+            "rustllm_settings:\n  banned_words: [alpha, \"beta gamma\"]\n",
         )
         .unwrap();
-        assert_eq!(cfg.litellm_settings.banned_words, vec!["alpha".to_string(), "beta gamma".to_string()]);
-        let cfg = ProxyConfig::from_yaml_str("litellm_settings: {}\n").unwrap();
-        assert!(cfg.litellm_settings.banned_words.is_empty());
+        assert_eq!(cfg.rustllm_settings.banned_words, vec!["alpha".to_string(), "beta gamma".to_string()]);
+        let cfg = ProxyConfig::from_yaml_str("rustllm_settings: {}\n").unwrap();
+        assert!(cfg.rustllm_settings.banned_words.is_empty());
     }
 
     #[test]
-    fn extras_captured_in_litellm_params() {
+    fn extras_captured_in_rustllm_params() {
         let cfg = ProxyConfig::from_yaml_str(
             r#"
 model_list:
   - model_name: m
-    litellm_params:
+    rustllm_params:
       model: azure/gpt-4o
       azure_deployment_name: dep1
       api_version: "2024-06-01"
@@ -251,9 +252,58 @@ model_list:
 "#,
         )
         .unwrap();
-        let lp = &cfg.model_list[0].litellm_params;
+        let lp = &cfg.model_list[0].rustllm_params;
         assert_eq!(lp.extra.get("azure_deployment_name").unwrap(), "dep1");
         assert_eq!(lp.extra.get("api_version").unwrap(), "2024-06-01");
         assert_eq!(lp.extra.get("weight").unwrap(), &serde_json::json!(5));
+    }
+}
+#[cfg(test)]
+mod compat_alias_tests {
+    use super::*;
+
+    #[test]
+    fn litellm_style_config_keys_still_parse() {
+        // Drop-in compat: a config written for the Python litellm proxy
+        // (litellm_settings / litellm_params) parses identically to the
+        // rustllm-native keys.
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: k
+litellm_settings:
+  num_retries: 2
+general_settings:
+  master_key: sk-x
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.model_list[0].rustllm_params.model, "openai/gpt-4o");
+        assert_eq!(cfg.rustllm_settings.num_retries, Some(2));
+        assert_eq!(
+            cfg.general_settings.master_key.as_deref(),
+            Some("sk-x")
+        );
+    }
+
+    #[test]
+    fn rustllm_native_keys_parse() {
+        let cfg = ProxyConfig::from_yaml_str(
+            r#"
+model_list:
+  - model_name: gpt-4o
+    rustllm_params:
+      model: openai/gpt-4o
+      api_key: k
+rustllm_settings:
+  num_retries: 1
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.rustllm_settings.num_retries, Some(1));
+        assert_eq!(cfg.model_list[0].rustllm_params.api_key.as_deref(), Some("k"));
     }
 }

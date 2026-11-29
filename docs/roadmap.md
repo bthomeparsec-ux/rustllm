@@ -2,19 +2,19 @@
 
 Each part ships as a separate commit range with its own tests (see [testing.md](testing.md) for the coverage map). The workspace builds and the full suite stays green after every part.
 
-## Part 1 — Core foundation (`litellm-core`) ✅
+## Part 1 — Core foundation (`rustllm-core`) ✅
 OpenAI wire types, error taxonomy (litellm error shapes), embedded pricing catalog, `ChatProvider`/`Deployment` traits.
 **Tests:** catalog lookup & pricing, normalization, cost.
 
-## Part 2 — Provider adapters (`litellm-providers`) ✅
+## Part 2 — Provider adapters (`rustllm-providers`) ✅
 SSE parser, OpenAI/Azure adapter, Anthropic full translation, Gemini translation, model-string factory.
 **Tests:** SSE framing (split chunks), request/response translation round-trips for all three providers, factory parsing.
 
-## Part 3 — Router (`litellm-router`) ✅
+## Part 3 — Router (`rustllm-router`) ✅
 config.yaml subset, deployments, candidate chain, fallbacks, retries, timeouts, cooldowns, streaming fallback, embeddings routing.
 **Tests:** config parsing, fallback switching with mock providers, retry counts, cooldown + all-cooling 429, timeout.
 
-## Part 4 — Proxy (`litellm-proxy`) ✅
+## Part 4 — Proxy (`rustllm-proxy`) ✅
 Axum app, master/virtual keys, model allowlists, budgets, RPM, spend tracking, key management endpoints, SSE response bridging.
 **Tests:** KeyStore/SpendTracker unit tests, request parsing, master-only endpoints.
 

@@ -67,7 +67,7 @@ holds p99 under 30 ms where litellm's p50 alone is ~0.6 s.
 PORT=9400 ./target/release/examples/mock_upstream &
 
 # rustllm
-./target/release/litellm-proxy --config bench/rustllm.yaml --port 9500
+./target/release/rustllm-proxy --config bench/rustllm.yaml --port 9500
 # litellm
 litellm --config bench/litellm.yaml --host 127.0.0.1 --port 9501
 

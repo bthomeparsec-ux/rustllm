@@ -20,8 +20,8 @@ For a request to model `M`, the router builds an ordered chain:
 
 ## Retries & timeouts
 
-- `litellm_settings.num_retries`: extra attempts per deployment. Each attempt is a fresh request; the chain advances to the next deployment after exhausting retries or on a non-retryable upstream error.
-- `litellm_settings.request_timeout_ms`: per-attempt wall clock timeout (`tokio::time::timeout`). A timeout counts as a failure, then the next attempt/deployment runs.
+- `rustllm_settings.num_retries`: extra attempts per deployment. Each attempt is a fresh request; the chain advances to the next deployment after exhausting retries or on a non-retryable upstream error.
+- `rustllm_settings.request_timeout_ms`: per-attempt wall clock timeout (`tokio::time::timeout`). A timeout counts as a failure, then the next attempt/deployment runs.
 
 ## Cooldowns
 

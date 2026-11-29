@@ -32,7 +32,7 @@ pub use cohere::CohereProvider;
 pub use gemini::GeminiProvider;
 pub use openai::OpenAiProvider;
 
-pub use litellm_core::{LiteLLMError, Result};
+pub use rustllm_core::{LiteLLMError, Result};
 
 /// Build a provider adapter from a litellm-style model string.
 /// Examples: "gpt-4o", "openai/gpt-4o", "anthropic/claude-3-5-sonnet-latest",
@@ -41,7 +41,7 @@ pub fn from_model_string(
     model: &str,
     api_base: Option<&str>,
     api_key: &str,
-) -> std::sync::Arc<dyn litellm_core::ChatProvider> {
+) -> std::sync::Arc<dyn rustllm_core::ChatProvider> {
     let (provider_tag, rest) = match model.split_once('/') {
         Some((p, r)) => (p, r),
         None => ("openai", model),

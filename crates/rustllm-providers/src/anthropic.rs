@@ -2,7 +2,7 @@ use crate::sse::SseStream;
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, now_secs, ChatCompletionChoice, ChatCompletionChunk, ChatCompletionChunkChoice,
     ChatCompletionResponse, ChatProvider, ChatRequest, DeltaMessage, Deployment,
     EmbeddingRequest, EmbeddingResponse, LiteLLMError, Message, MessageContent, Role,
@@ -136,10 +136,10 @@ impl AnthropicProvider {
             for b in blocks {
                 match b["type"].as_str().unwrap_or_default() {
                     "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
-                    "tool_use" => tool_calls.push(litellm_core::ToolCall {
+                    "tool_use" => tool_calls.push(rustllm_core::ToolCall {
                         tool_type: "function".into(),
                         id: b["id"].as_str().unwrap_or_default().to_string(),
-                        function: litellm_core::FunctionCall {
+                        function: rustllm_core::FunctionCall {
                             name: b["name"].as_str().unwrap_or_default().to_string(),
                             arguments: serde_json::to_string(&b["input"]).unwrap_or_default(),
                         },
@@ -192,12 +192,12 @@ impl Deployment for AnthropicProvider {
         "anthropic"
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -301,10 +301,10 @@ impl ChatProvider for AnthropicProvider {
                                 DeltaMessage {
                                     role: None,
                                     content: None,
-                                    tool_calls: Some(vec![litellm_core::ToolCall {
+                                    tool_calls: Some(vec![rustllm_core::ToolCall {
                                         tool_type: "function".into(),
                                         id: v["content_block"]["id"].as_str().unwrap_or_default().to_string(),
-                                        function: litellm_core::FunctionCall {
+                                        function: rustllm_core::FunctionCall {
                                             name: v["content_block"]["name"].as_str().unwrap_or_default().to_string(),
                                             arguments: String::new(),
                                         },
@@ -328,10 +328,10 @@ impl ChatProvider for AnthropicProvider {
                                 DeltaMessage {
                                     role: None,
                                     content: None,
-                                    tool_calls: Some(vec![litellm_core::ToolCall {
+                                    tool_calls: Some(vec![rustllm_core::ToolCall {
                                         tool_type: "function".into(),
                                         id: String::new(),
-                                        function: litellm_core::FunctionCall {
+                                        function: rustllm_core::FunctionCall {
                                             name: String::new(),
                                             arguments: args.to_string(),
                                         },
@@ -382,7 +382,7 @@ impl ChatProvider for AnthropicProvider {
 mod tests {
     use super::*;
     use crate::anthropic::AnthropicProvider;
-    use litellm_core::{ChatRequest, FunctionCall, Message, Role, Tool, ToolCall};
+    use rustllm_core::{ChatRequest, FunctionCall, Message, Role, Tool, ToolCall};
 
     fn provider() -> AnthropicProvider {
         AnthropicProvider::with_base("claude-test", "http://127.0.0.1:9/v1", "k")
@@ -444,7 +444,7 @@ mod tests {
         let mut r = req(vec![Message::user("weather?")]);
         r.tools = Some(vec![Tool {
             tool_type: "function".into(),
-            function: litellm_core::Function {
+            function: rustllm_core::Function {
                 name: "get_weather".into(),
                 description: Some("Get weather".into()),
                 parameters: Some(serde_json::json!({"type": "object", "properties": {}})),

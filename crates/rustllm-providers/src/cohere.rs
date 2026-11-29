@@ -2,7 +2,7 @@ use crate::sse::SseStream;
 use crate::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use litellm_core::{
+use rustllm_core::{
     gen_id, now_secs, ChatCompletionChoice, ChatCompletionChunk, ChatCompletionChunkChoice,
     ChatCompletionResponse, ChatProvider, ChatRequest, DeltaMessage, Deployment,
     EmbeddingRequest, EmbeddingResponse, LiteLLMError, Message, MessageContent, Role,
@@ -128,10 +128,10 @@ impl CohereProvider {
                 match part["type"].as_str().unwrap_or_default() {
                     "text" => text.push_str(part["text"].as_str().unwrap_or_default()),
                     "tool_call" => {
-                        tool_calls.push(litellm_core::ToolCall {
+                        tool_calls.push(rustllm_core::ToolCall {
                             tool_type: "function".into(),
                             id: part["id"].as_str().unwrap_or_default().to_string(),
-                            function: litellm_core::FunctionCall {
+                            function: rustllm_core::FunctionCall {
                                 name: part["function"]["name"].as_str().unwrap_or_default().to_string(),
                                 arguments: serde_json::to_string(&part["function"]["arguments"])
                                     .unwrap_or_default(),
@@ -145,10 +145,10 @@ impl CohereProvider {
         if tool_calls.is_empty() {
             if let Some(calls) = v["message"]["tool_calls"].as_array() {
                 for call in calls {
-                    tool_calls.push(litellm_core::ToolCall {
+                    tool_calls.push(rustllm_core::ToolCall {
                         tool_type: "function".into(),
                         id: call["id"].as_str().unwrap_or_default().to_string(),
-                        function: litellm_core::FunctionCall {
+                        function: rustllm_core::FunctionCall {
                             name: call["function"]["name"].as_str().unwrap_or_default().to_string(),
                             arguments: serde_json::to_string(&call["function"]["arguments"])
                                 .unwrap_or_default(),
@@ -200,12 +200,12 @@ impl Deployment for CohereProvider {
         "cohere"
     }
     fn cost_per_1k_input(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.input_cost_per_token)
             .map(|c| c * 1000.0)
     }
     fn cost_per_1k_output(&self) -> Option<f64> {
-        litellm_core::ModelPricing::lookup(&self.model)
+        rustllm_core::ModelPricing::lookup(&self.model)
             .and_then(|p| p.output_cost_per_token)
             .map(|c| c * 1000.0)
     }
@@ -321,10 +321,10 @@ impl ChatProvider for CohereProvider {
                             DeltaMessage {
                                 role: None,
                                 content: None,
-                                tool_calls: Some(vec![litellm_core::ToolCall {
+                                tool_calls: Some(vec![rustllm_core::ToolCall {
                                     tool_type: "function".into(),
                                     id: v["delta"]["id"].as_str().unwrap_or_default().to_string(),
-                                    function: litellm_core::FunctionCall {
+                                    function: rustllm_core::FunctionCall {
                                         name: v["delta"]["name"].as_str().unwrap_or_default().to_string(),
                                         arguments: String::new(),
                                     },
@@ -343,10 +343,10 @@ impl ChatProvider for CohereProvider {
                             DeltaMessage {
                                 role: None,
                                 content: None,
-                                tool_calls: Some(vec![litellm_core::ToolCall {
+                                tool_calls: Some(vec![rustllm_core::ToolCall {
                                     tool_type: "function".into(),
                                     id: String::new(),
-                                    function: litellm_core::FunctionCall {
+                                    function: rustllm_core::FunctionCall {
                                         name: String::new(),
                                         arguments: args,
                                     },
@@ -395,7 +395,7 @@ impl ChatProvider for CohereProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litellm_core::{ChatRequest, FunctionCall, Message, Tool, ToolCall};
+    use rustllm_core::{ChatRequest, FunctionCall, Message, Tool, ToolCall};
 
     fn provider() -> CohereProvider {
         CohereProvider::with_base("command-r-plus", "http://127.0.0.1:9/v2", "k")
@@ -438,7 +438,7 @@ mod tests {
         let mut r = ChatRequest::new("command-r-plus", vec![Message::user("w?"), assistant, tool]);
         r.tools = Some(vec![Tool {
             tool_type: "function".into(),
-            function: litellm_core::Function {
+            function: rustllm_core::Function {
                 name: "get_weather".into(),
                 description: Some("w".into()),
                 parameters: Some(json!({"type": "object"})),

@@ -1,41 +1,41 @@
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_key_env: OPENAI_API_KEY
       weight: 2
   - model_name: gpt-4o-eu
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o
       api_base: https://eu.api.openai.com/v1
       api_key_env: OPENAI_API_KEY
       weight: 1
   - model_name: azure-gpt4o
-    litellm_params:
+    rustllm_params:
       model: azure/gpt-4o
       api_base: https://myresource.openai.azure.com
       api_key_env: AZURE_API_KEY
       azure_deployment_name: my-gpt4o-deployment
       api_version: 2024-06-01
   - model_name: claude-sonnet
-    litellm_params:
+    rustllm_params:
       model: anthropic/claude-sonnet-4-5
       api_key_env: ANTHROPIC_API_KEY
   - model_name: gemini-flash
-    litellm_params:
+    rustllm_params:
       model: gemini/gemini-2.0-flash
       api_key_env: GEMINI_API_KEY
   - model_name: mistral-large
-    litellm_params:
+    rustllm_params:
       model: mistral/mistral-large-latest
       api_key_env: MISTRAL_API_KEY
   - model_name: local-ollama
-    litellm_params:
+    rustllm_params:
       model: openai/llama3
       api_base: http://127.0.0.1:11434/v1
       api_key: ollama
 
-litellm_settings:
+rustllm_settings:
   num_retries: 2
   request_timeout_ms: 60000
   drop_params: true

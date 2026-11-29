@@ -6,10 +6,10 @@ Snapshot of the current state of `rustllm` — architecture, per-crate compositi
 
 | Crate | LOC | What it holds |
 |---|---:|---|
-| `litellm-core` | 593 | wire types, error taxonomy, pricing catalog, traits |
-| `litellm-providers` | 1 881 | OpenAI/Azure, Anthropic, Gemini, Cohere, SSE parser |
-| `litellm-router` | 1 045 | config.yaml, deployments, strategies, fallback, cooldowns |
-| `litellm-proxy` | 2 094 | 17 endpoints, keys/teams/budgets, logs, metrics, guardrails, 2 persistence backends |
+| `rustllm-core` | 593 | wire types, error taxonomy, pricing catalog, traits |
+| `rustllm-providers` | 1 881 | OpenAI/Azure, Anthropic, Gemini, Cohere, SSE parser |
+| `rustllm-router` | 1 045 | config.yaml, deployments, strategies, fallback, cooldowns |
+| `rustllm-proxy` | 2 094 | 17 endpoints, keys/teams/budgets, logs, metrics, guardrails, 2 persistence backends |
 | `server` | 83 | binary, CLI, graceful shutdown |
 | **Total** | **5 696** | **106 tests (16 e2e), 0 warnings, CI green** |
 
@@ -17,9 +17,9 @@ Snapshot of the current state of `rustllm` — architecture, per-crate compositi
 
 ```mermaid
 flowchart LR
-    C[Client] -->|OpenAI format| P[litellm-proxy<br/>axum]
+    C[Client] -->|OpenAI format| P[rustllm-proxy<br/>axum]
 
-    subgraph P [litellm-proxy :2094 LOC]
+    subgraph P [rustllm-proxy :2094 LOC]
         AUTH[Auth: master / virtual keys<br/>teams · budgets · RPM · parallel · expiry]
         GUARD[Guardrails<br/>banned_words]
         KEYS[KeyStore + SpendTracker]
@@ -28,16 +28,16 @@ flowchart LR
         PERSIST[PersistenceBackend<br/>JSON file | SQLite]
     end
 
-    P --> R[litellm-router]
-    subgraph R [litellm-router :1045 LOC]
+    P --> R[rustllm-router]
+    subgraph R [rustllm-router :1045 LOC]
         CFG[config.yaml parser]
         CHAIN[Candidate chain<br/>weighted / latency-based EWMA]
         FALL[Fallbacks · retries · timeouts]
         COOL[Cooldowns<br/>allowed_fails]
     end
 
-    R --> PR[litellm-providers]
-    subgraph PR [litellm-providers :1881 LOC]
+    R --> PR[rustllm-providers]
+    subgraph PR [rustllm-providers :1881 LOC]
         OA[OpenAI / Azure / any-compatible]
         AN[Anthropic v1/messages]
         GE[Gemini generateContent]
@@ -45,8 +45,8 @@ flowchart LR
         SSE[SSE parser]
     end
 
-    PR --> CORE[litellm-core]
-    subgraph CORE [litellm-core :593 LOC]
+    PR --> CORE[rustllm-core]
+    subgraph CORE [rustllm-core :593 LOC]
         T[Wire types]
         E[Error taxonomy]
         CAT[Pricing catalog<br/>5MB litellm JSON embedded]

@@ -9,13 +9,13 @@ Each entry creates one **deployment**. Several deployments may share a `model_na
 ```yaml
 model_list:
   - model_name: gpt-4o            # public name clients send
-    litellm_params:
+    rustllm_params:
       model: openai/gpt-4o        # provider/model sent upstream
       api_key_env: OPENAI_API_KEY # resolve key from this env var
       max_model_tokens: 16384     # informational
 ```
 
-### `litellm_params`
+### `rustllm_params`
 
 | Field | Type | Description |
 |---|---|---|
@@ -39,7 +39,7 @@ model_list:
 ```yaml
 model_list:
   - model_name: gpt-4o
-    litellm_params:
+    rustllm_params:
       model: azure/gpt-4o
       api_base: https://myresource.openai.azure.com
       api_key_env: AZURE_API_KEY
@@ -59,10 +59,10 @@ Key resolution order: `api_key` → `api_key_env` → first non-empty of `ANTHRO
 - `anthropic`/`claude`, `gemini`, `openai`/`azure`/anything-OpenAI-compatible
 - `@base` embeds an api_base inline (e.g. `openai/llama3@http://localhost:11434/v1`)
 
-## `litellm_settings`
+## `rustllm_settings`
 
 ```yaml
-litellm_settings:
+rustllm_settings:
   num_retries: 2              # attempts per deployment (0 = single try)
   request_timeout_ms: 60000   # per-attempt timeout
   drop_params: true           # accepted, informational
@@ -95,7 +95,7 @@ Any deployment can serve canned responses without network access (litellm's
 ```yaml
 model_list:
   - model_name: fake-model
-    litellm_params:
+    rustllm_params:
       model: openai/fake-model
       mock_response: "This is a canned reply."
 ```
