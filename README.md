@@ -24,6 +24,8 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 - **Admin API** (master key): `/key/generate|info|update|block`, `/model/info|new|delete`, `/global/spend`, `/spend/logs`
 - **Observability**: Prometheus `/metrics` (requests, tokens, spend by model)
 - **Legacy**: `/v1/completions` text-completion passthrough
+- **Observability**: Prometheus `/metrics` (requests, tokens, spend by model)
+- **Legacy**: `/v1/completions` text-completion passthrough
 - **Pricing**: the full litellm `model_prices_and_context_window.json` catalog embedded — per-request cost accounting and request logs
 - **Offline test suite**: 90+ tests including 13 end-to-end tests against in-process mock upstreams
 

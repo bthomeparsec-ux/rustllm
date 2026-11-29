@@ -71,6 +71,28 @@ rustllm_spend_dollars_total 1250
 `rustllm_spend_dollars_total` counts micro-dollars (cost × 10⁶) to keep
 the counter integral. Failed requests carry their error status label.
 
+## POST `/v1/completions` (legacy)
+
+OpenAI text-completion passthrough (`prompt` instead of `messages`).
+Routed via the model's first deployment; the `model` field is rewritten to
+the upstream deployment model. Supported by OpenAI-compatible providers;
+Anthropic/Gemini return `400`. Usage in the response is costed and
+recorded (spend + metrics).
+
+## GET `/metrics` (no auth)
+
+Prometheus text exposition format:
+
+```
+rustllm_requests_total{status="200",model="gpt-4o"} 12
+rustllm_tokens_total{direction="prompt",model="gpt-4o"} 1234
+rustllm_tokens_total{direction="completion",model="gpt-4o"} 567
+rustllm_spend_dollars_total 1250
+```
+
+`rustllm_spend_dollars_total` counts micro-dollars (cost × 10⁶) to keep
+the counter integral. Failed requests carry their error status label.
+
 ## GET `/v1/models` (no auth)
 
 ```json
