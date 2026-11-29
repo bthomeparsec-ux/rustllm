@@ -81,6 +81,7 @@ mod tests {
             config: ProxyConfig::default(),
             keys: KeyStore::new(Some("sk-master".into())),
             spend: SpendTracker::new(),
+            logs: crate::logs::LogStore::new(),
             persist_path: path,
         })
     }

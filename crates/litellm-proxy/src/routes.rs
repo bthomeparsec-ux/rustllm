@@ -21,6 +21,7 @@ pub struct AppState {
     pub config: ProxyConfig,
     pub keys: KeyStore,
     pub spend: SpendTracker,
+    pub logs: crate::logs::LogStore,
     pub persist_path: Option<std::path::PathBuf>,
 }
 
@@ -141,15 +142,31 @@ async fn chat_completions(
         Ok(r) => r,
         Err(e) => return error_response(&e),
     };
+    let request_id = litellm_core::gen_id("chatcmpl");
+    let started = std::time::Instant::now();
 
     if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
         return key_error_response(&e);
     }
     if !state.router.has_model(&req.model) {
-        return error_response(&LiteLLMError::NotFound(format!(
+        let err = LiteLLMError::NotFound(format!(
             "model `{}` not found; call GET /v1/models to see available models",
             req.model
-        )));
+        ));
+        state.logs.record(crate::logs::RequestLog {
+            request_id,
+            timestamp: litellm_core::now_secs(),
+            key: mask_key(&api_key),
+            key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+            model: req.model.clone(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cost: 0.0,
+            status: err.http_status(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            stream: req.stream,
+        });
+        return error_response(&err);
     }
     if let Some(vk) = state.keys.get(&api_key) {
         if let Some(rpm) = vk.rpm_limit {
@@ -176,7 +193,7 @@ async fn chat_completions(
                 }
             }
         }
-        stream_response(state, api_key, req).await
+        stream_response(state, api_key, req, request_id, started).await
     } else {
         match state.router.chat(&req).await {
             Ok(resp) => {
@@ -187,12 +204,38 @@ async fn chat_completions(
                     .spend
                     .record(&api_key, cost, resp.usage.total_tokens);
                 state.spend.finish_parallel(&api_key);
+                state.logs.record(crate::logs::RequestLog {
+                    request_id: request_id.clone(),
+                    timestamp: litellm_core::now_secs(),
+                    key: mask_key(&api_key),
+                    key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+                    model: resp.model.clone(),
+                    prompt_tokens: resp.usage.prompt_tokens,
+                    completion_tokens: resp.usage.completion_tokens,
+                    cost,
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    stream: false,
+                });
                 crate::persist::persist_if_configured(&state);
                 Json(resp).into_response()
             }
             Err(e) => {
                 record_failure_spend(&state, &api_key);
                 state.spend.finish_parallel(&api_key);
+                state.logs.record(crate::logs::RequestLog {
+                    request_id: request_id.clone(),
+                    timestamp: litellm_core::now_secs(),
+                    key: mask_key(&api_key),
+                    key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+                    model: req.model.clone(),
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cost: 0.0,
+                    status: e.http_status(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    stream: false,
+                });
                 error_response(&e)
             }
         }
@@ -203,7 +246,13 @@ fn record_failure_spend(state: &SharedState, api_key: &str) {
     state.spend.record(api_key, 0.0, 0);
 }
 
-async fn stream_response(state: SharedState, api_key: String, req: ChatRequest) -> Response {
+async fn stream_response(
+    state: SharedState,
+    api_key: String,
+    req: ChatRequest,
+    request_id: String,
+    started: std::time::Instant,
+) -> Response {
     let model = req.model.clone();
     let stream = state.router.stream(&req);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
@@ -243,6 +292,19 @@ async fn stream_response(state: SharedState, api_key: String, req: ChatRequest) 
         let cost = state.router.usage_cost(&model, &usage);
         state.spend.record(&api_key, cost, usage.total_tokens);
         state.spend.finish_parallel(&api_key);
+        state.logs.record(crate::logs::RequestLog {
+            request_id,
+            timestamp: litellm_core::now_secs(),
+            key: mask_key(&api_key),
+            key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+            model: model.clone(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            cost,
+            status: 200,
+            duration_ms: started.elapsed().as_millis() as u64,
+            stream: true,
+        });
         crate::persist::persist_if_configured(&state);
     });
     let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
@@ -522,6 +584,20 @@ async fn key_update(
     }
 }
 
+async fn spend_logs(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let logs = state.logs.recent(100);
+    Json(json!({"logs": logs, "count": logs.len()})).into_response()
+}
+
 async fn block_key(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -562,6 +638,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/key/update", post(key_update))
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))
+        .route("/spend/logs", get(spend_logs))
         .fallback(not_found)
         .with_state(state)
 }

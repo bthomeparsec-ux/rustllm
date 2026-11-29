@@ -605,3 +605,80 @@ async fn e2e_max_parallel_requests_enforced() {
     .await;
     assert_eq!(status, 200);
 }
+
+#[tokio::test]
+async fn e2e_spend_logs() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // master-only
+    let (status, _, _) = call(&app, "GET", "/spend/logs", "", None).await;
+    assert_eq!(status, 401);
+
+    // failed request also logs (404 unknown model)
+    let (_, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "no-such-model", "messages": []})),
+    )
+    .await;
+    // successful non-stream request
+    let (_, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+
+    let (status, body, _) = call(&app, "GET", "/spend/logs", "sk-master-test", None).await;
+    assert_eq!(status, 200);
+    let logs = body["logs"].as_array().unwrap().clone();
+    assert_eq!(body["count"], 2);
+    // most recent first: the successful request
+    let ok_log = &logs[0];
+    assert_eq!(ok_log["status"], 200);
+    assert_eq!(ok_log["model"], "gpt-4o");
+    assert_eq!(ok_log["prompt_tokens"], 10);
+    assert_eq!(ok_log["completion_tokens"], 5);
+    assert!(ok_log["cost"].as_f64().unwrap() > 0.0);
+    assert!(!ok_log["stream"].as_bool().unwrap());
+    assert!(ok_log["request_id"].as_str().unwrap().starts_with("chatcmpl"));
+    assert!(ok_log["duration_ms"].as_u64().is_some());
+    // master key is masked in logs
+    let key = ok_log["key"].as_str().unwrap();
+    assert!(key.contains("..."), "key masked: {key}");
+    assert!(!key.contains("sk-master-test"));
+    // the failed request is also there
+    let err_log = &logs[1];
+    assert_eq!(err_log["status"], 404);
+    assert_eq!(err_log["model"], "no-such-model");
+    assert_eq!(err_log["cost"], 0.0);
+
+    // streaming logs too (written async when the stream completes)
+    let (_, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "streaming-model", "stream": true, "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    let mut found_stream_log = false;
+    for _ in 0..20 {
+        let (_, body, _) = call(&app, "GET", "/spend/logs", "sk-master-test", None).await;
+        if body["count"].as_u64().unwrap() >= 3
+            && body["logs"][0]["stream"].as_bool().unwrap()
+        {
+            found_stream_log = true;
+            assert_eq!(body["logs"][0]["model"], "streaming-model");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(found_stream_log, "stream request must be logged");
+}

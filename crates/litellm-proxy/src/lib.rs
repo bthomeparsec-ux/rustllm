@@ -1,8 +1,10 @@
 pub mod keys;
+pub mod logs;
 pub mod persist;
 pub mod routes;
 
-pub use keys::{KeyError, KeyStore, KeySpend, SpendTracker, VirtualKey};
+pub use keys::{KeyError, KeyPatch, KeyStore, KeySpend, SpendTracker, VirtualKey};
+pub use logs::{LogStore, RequestLog};
 pub use routes::{build_app, AppState, SharedState};
 
 use std::sync::Arc;
@@ -36,6 +38,7 @@ pub fn load_state_from_yaml(raw: &str) -> Result<Arc<AppState>, litellm_core::Li
         config: cfg,
         keys,
         spend: SpendTracker::new(),
+        logs: logs::LogStore::new(),
         persist_path,
     });
     if let Some(path) = &state.persist_path {
