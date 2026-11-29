@@ -77,6 +77,17 @@ POST /v1/images/generations
 {"model": "dall-e-3", "prompt": "a cat", "size": "1024x1024"}
 ```
 
+## POST `/team/budget`
+
+Set the shared budget for a team (master key only). Spend of every virtual
+key in the team counts against this single ceiling, on top of per-key
+budgets:
+
+```json
+POST /team/budget
+{"team_id": "team-a", "max_budget": 50.0}
+```
+
 ## POST `/v1/completions` (legacy)
 
 OpenAI text-completion passthrough (`prompt` instead of `messages`).
@@ -125,6 +136,17 @@ OpenAI image API, forwarded to the model's provider deployment:
 ```json
 POST /v1/images/generations
 {"model": "dall-e-3", "prompt": "a cat", "size": "1024x1024"}
+```
+
+## POST `/team/budget`
+
+Set the shared budget for a team (master key only). Spend of every virtual
+key in the team counts against this single ceiling, on top of per-key
+budgets:
+
+```json
+POST /team/budget
+{"team_id": "team-a", "max_budget": 50.0}
 ```
 
 ## POST `/v1/completions` (legacy)

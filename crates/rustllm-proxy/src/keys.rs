@@ -25,6 +25,9 @@ pub struct VirtualKey {
 pub struct KeyStore {
     master_key: Option<String>,
     keys: Mutex<HashMap<String, VirtualKey>>,
+    /// Shared team budgets (litellm team max_budget): spend of every key in
+    /// a team counts against one ceiling.
+    team_budgets: Mutex<HashMap<String, f64>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -47,7 +50,11 @@ pub enum KeyError {
 
 impl KeyStore {
     pub fn new(master_key: Option<String>) -> Self {
-        Self { master_key, keys: Mutex::new(HashMap::new()) }
+        Self {
+            master_key,
+            keys: Mutex::new(HashMap::new()),
+            team_budgets: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn master_key(&self) -> Option<&String> {
@@ -190,6 +197,17 @@ impl KeyStore {
     }
 
     /// Keys belonging to a team (team_id match).
+    pub fn set_team_budget(&self, team_id: &str, max_budget: f64) {
+        self.team_budgets
+            .lock()
+            .unwrap()
+            .insert(team_id.to_string(), max_budget);
+    }
+
+    pub fn team_budget(&self, team_id: &str) -> Option<f64> {
+        self.team_budgets.lock().unwrap().get(team_id).copied()
+    }
+
     pub fn keys_for_team(&self, team_id: &str) -> Vec<VirtualKey> {
         self.keys
             .lock()

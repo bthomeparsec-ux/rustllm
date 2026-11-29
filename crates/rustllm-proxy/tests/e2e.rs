@@ -1577,3 +1577,43 @@ async fn e2e_budget_duration_resets_spend_window() {
     let (s3, _, _) = call(&app, "POST", "/v1/chat/completions", &key, Some(body)).await;
     assert_eq!(s3, 200, "budget window reset allows new requests");
 }
+
+#[tokio::test]
+async fn e2e_team_budget_shared_across_keys() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    // two keys in team "shared", one key outside the team
+    let mkkey = |app: axum::Router, gen_body: Value| async move {
+        let (_, _, gen) = call(&app, "POST", "/key/generate", "sk-master-test", Some(gen_body)).await;
+        let gen: Value = serde_json::from_str(&gen).unwrap();
+        gen["key"].as_str().unwrap().to_string()
+    };
+    let k1 = mkkey(app.clone(), json!({"key_alias": "a", "team_id": "shared"})).await;
+    let k2 = mkkey(app.clone(), json!({"key_alias": "b", "team_id": "shared"})).await;
+    let k3 = mkkey(app.clone(), json!({"key_alias": "c"})).await;
+
+    // set a tiny team budget
+    let (s, _, _) = call(&app, "POST", "/team/budget", "sk-master-test",
+        Some(json!({"team_id": "shared", "max_budget": 0.0000001}))).await;
+    assert_eq!(s, 200);
+
+    // key1 spends -> team budget exceeded for both team keys
+    let body = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]});
+    let (s1, _, _) = call(&app, "POST", "/v1/chat/completions", &k1, Some(body.clone())).await;
+    assert_eq!(s1, 200);
+    let (s2, _, b2) = call(&app, "POST", "/v1/chat/completions", &k2, Some(body.clone())).await;
+    assert_eq!(s2, 429, "team budget is shared: {b2}");
+    let (s1b, _, _) = call(&app, "POST", "/v1/chat/completions", &k1, Some(body.clone())).await;
+    assert_eq!(s1b, 429, "even the spending key is blocked once the team is over");
+
+    // key outside the team is unaffected
+    let (s3, _, _) = call(&app, "POST", "/v1/chat/completions", &k3, Some(body)).await;
+    assert_eq!(s3, 200);
+
+    // only master may set team budgets
+    let (s4, _, _) = call(&app, "POST", "/team/budget", &k3,
+        Some(json!({"team_id": "shared", "max_budget": 100.0}))).await;
+    assert_eq!(s4, 401);
+}

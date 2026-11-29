@@ -164,6 +164,30 @@ fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> 
         }
         return Err(key_error_response(&e));
     }
+    if let (Some(team), Some(budget)) = (
+        state.keys.get(api_key).and_then(|vk| vk.team_id.clone()),
+        state
+            .keys
+            .get(api_key)
+            .and_then(|vk| vk.team_id.clone())
+            .and_then(|t| state.keys.team_budget(&t)),
+    ) {
+        let team_spend: f64 = state
+            .keys
+            .keys_for_team(&team)
+            .iter()
+            .map(|vk| state.spend.spend_of(&vk.key).total_spend)
+            .sum();
+        if team_spend > budget {
+            if state.keys.get(api_key).is_some() {
+                state.spend.finish_parallel(api_key);
+            }
+            return Err(key_error_response(&KeyError::BudgetExceeded {
+                spent: team_spend,
+                budget,
+            }));
+        }
+    }
     if let Some(max) = state.config.rustllm_settings.global_max_budget {
         let (global, _, _) = state.spend.global_spend();
         if global > max {
@@ -841,6 +865,31 @@ fn sanitize_passthrough_path(path: &str) -> Option<String> {
     Some(path.to_string())
 }
 
+/// POST /team/budget — set the shared budget for a team (master only).
+async fn team_budget(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let (Some(team), Some(budget)) = (
+        body["team_id"].as_str(),
+        body["max_budget"].as_f64(),
+    ) else {
+        return error_response(&LiteLLMError::BadRequest(
+            "requires team_id and max_budget".into(),
+        ));
+    };
+    state.keys.set_team_budget(team, budget);
+    crate::persist::persist_if_configured(&state);
+    Json(json!({"team_id": team, "max_budget": budget})).into_response()
+}
+
 async fn model_info(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -1102,6 +1151,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/model/delete", post(model_delete))
         .route("/key/info", get(key_info))
         .route("/team/spend", get(team_spend))
+        .route("/team/budget", post(team_budget))
         .route("/key/update", post(key_update))
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))
