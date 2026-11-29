@@ -20,6 +20,30 @@ pub fn construct_provider(
         Some((p, r)) => (p, r),
         None => ("openai", model),
     };
+    if tag == "vertex" || tag == "vertex_ai" {
+        let project = extra
+            .get("vertex_project")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("GOOGLE_CLOUD_PROJECT").ok())
+            .unwrap_or_default();
+        let region = extra
+            .get("vertex_region")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("GOOGLE_CLOUD_LOCATION").ok())
+            .unwrap_or_else(|| "us-central1".into());
+        let token = extra
+            .get("vertex_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN").ok())
+            .unwrap_or_default();
+        let model_name = model.rsplit('/').next().unwrap_or(model);
+        return Arc::new(litellm_providers::VertexProvider::new(
+            model_name, project, region, token,
+        ));
+    }
     if tag == "bedrock" {
         let region = extra
             .get("aws_region")
@@ -123,6 +147,22 @@ mod provider_construction_tests {
         );
         assert_eq!(p.provider(), "bedrock");
         assert_eq!(p.model(), "anthropic.claude-3-sonnet-20240229-v1:0");
+    }
+
+    #[test]
+    fn vertex_uses_project_region_token_extras() {
+        let p = construct_provider(
+            "vertex_ai/gemini-2.0-flash",
+            None,
+            "ignored",
+            &extra(&[
+                ("vertex_project", serde_json::json!("proj-1")),
+                ("vertex_region", serde_json::json!("europe-west4")),
+                ("vertex_token", serde_json::json!("ya29.token")),
+            ]),
+        );
+        assert_eq!(p.provider(), "vertex_ai");
+        assert_eq!(p.model(), "gemini-2.0-flash");
     }
 
     #[test]

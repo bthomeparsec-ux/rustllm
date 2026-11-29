@@ -386,6 +386,41 @@ impl Router {
         dep.embeddings(req).await
     }
 
+    /// The first configured model_name (admin/passthrough default).
+    pub fn default_model(&self) -> Option<String> {
+        self.deployments
+            .lock()
+            .unwrap()
+            .keys()
+            .min()
+            .cloned()
+    }
+
+    /// Provider-native passthrough (batches/files/fine-tuning) via the
+    /// deployment for `model` (or the default model when None).
+    pub async fn passthrough(
+        &self,
+        model: Option<&str>,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let dep = {
+            let deps = self.deployments.lock().unwrap();
+            let name = match model {
+                Some(m) => m.to_string(),
+                None => match deps.keys().min().cloned() {
+                    Some(m) => m,
+                    None => return Err(LiteLLMError::NotFound("no models configured".into())),
+                },
+            };
+            deps.get(&name)
+                .and_then(|v| v.first())
+                .cloned()
+                .ok_or_else(|| LiteLLMError::NotFound(format!("model `{name}` not found")))?
+        };
+        dep.passthrough(path, body).await
+    }
+
     /// Legacy /v1/completions passthrough via the first deployment.
     pub async fn completion(&self, model: &str, body: serde_json::Value) -> Result<serde_json::Value> {
         let dep = self

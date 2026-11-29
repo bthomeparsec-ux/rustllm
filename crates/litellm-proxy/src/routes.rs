@@ -519,6 +519,31 @@ async fn legacy_completions(
     }
 }
 
+async fn openai_passthrough(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    path: axum::extract::Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    // any valid key may use management passthrough; model scoping applies
+    // only when a model is named in the body
+    let model = body.get("model").and_then(|v| v.as_str()).map(|s| s.to_string());
+    if let Some(m) = &model {
+        if let Err(e) = state.keys.authenticate(Some(&api_key), m) {
+            return key_error_response(&e);
+        }
+    } else if state.keys.get(&api_key).is_none() && !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    match state.router.passthrough(model.as_deref(), &path, body).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
 async fn model_info(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -743,6 +768,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/models", get(list_models))
         .route("/v1/completions", post(legacy_completions))
+        .route("/openai/{path}", post(openai_passthrough))
         .route("/health/liveliness", get(health_liveliness))
         .route("/health/readiness", get(health_readiness))
         .route("/key/generate", post(key_generate))

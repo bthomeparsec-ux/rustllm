@@ -49,6 +49,15 @@ pub trait ChatProvider: Deployment {
             "provider does not support legacy completions".into(),
         ))
     }
+
+    /// Raw passthrough for provider-native management endpoints
+    /// (batches, files, fine-tuning). `path` is relative to the provider
+    /// base URL, e.g. "batches".
+    async fn passthrough(&self, _path: &str, _body: serde_json::Value) -> Result<serde_json::Value> {
+        Err(crate::error::LiteLLMError::BadRequest(
+            "provider does not support passthrough endpoints".into(),
+        ))
+    }
 }
 
 /// Shared helpers for building chunk responses.

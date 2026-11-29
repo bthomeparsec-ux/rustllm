@@ -40,87 +40,98 @@ impl GeminiProvider {
     }
 
     pub fn to_gemini(&self, req: &ChatRequest) -> Result<Value> {
-        let system: Vec<Value> = req
-            .messages
-            .iter()
-            .filter(|m| m.role == Role::System)
-            .map(|m| json!({
-                "text": m.content.as_ref().map(|c| c.text()).unwrap_or_default(),
-                "type": "text",
-            }))
-            .collect();
-        let contents: Vec<Value> = req
-            .messages
-            .iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| {
-                let role = if m.role == Role::Assistant { "model" } else { "user" };
-                json!({
-                    "role": role,
-                    "parts": [{"text": m.content.as_ref().map(|c| c.text()).unwrap_or_default()}],
-                })
-            })
-            .collect();
-        let mut body = json!({"contents": contents});
-        if !system.is_empty() {
-            body["systemInstruction"] = json!({"parts": system});
-        }
-        let mut gen = json!({});
-        if let Some(t) = req.temperature {
-            gen["temperature"] = json!(t);
-        }
-        if let Some(p) = req.top_p {
-            gen["topP"] = json!(p);
-        }
-        if let Some(m) = req.max_tokens {
-            gen["maxOutputTokens"] = json!(m);
-        }
-        if let Some(stop) = &req.stop {
-            gen["stopSequences"] = json!(stop);
-        }
-        body["generationConfig"] = gen;
-        for (k, v) in &req.extra {
-            body[k.as_str()] = v.clone();
-        }
-        Ok(body)
+        translate_request(req)
     }
 
     pub fn from_gemini(&self, v: &Value) -> ChatCompletionResponse {
-        let text: String = v["candidates"]
-            .as_array()
-            .and_then(|c| c.first())
-            .and_then(|c| c["content"]["parts"].as_array())
-            .map(|parts| {
-                parts
-                    .iter()
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("")
+        translate_response(&self.model, v, "chatcmpl-gemini")
+    }
+}
+
+/// Shared request translation (Gemini API and Vertex AI use the same body
+/// shape for generateContent / streamGenerateContent).
+pub fn translate_request(req: &ChatRequest) -> Result<Value> {
+    let system: Vec<Value> = req
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::System)
+        .map(|m| json!({
+            "text": m.content.as_ref().map(|c| c.text()).unwrap_or_default(),
+            "type": "text",
+        }))
+        .collect();
+    let contents: Vec<Value> = req
+        .messages
+        .iter()
+        .filter(|m| m.role != Role::System)
+        .map(|m| {
+            let role = if m.role == Role::Assistant { "model" } else { "user" };
+            json!({
+                "role": role,
+                "parts": [{"text": m.content.as_ref().map(|c| c.text()).unwrap_or_default()}],
             })
-            .unwrap_or_default();
-        let usage = Usage {
-            prompt_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
-            completion_tokens: v["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(0),
-            total_tokens: v["usageMetadata"]["totalTokenCount"].as_u64().unwrap_or(0),
-        };
-        ChatCompletionResponse {
-            id: gen_id("chatcmpl-gemini"),
-            object: "chat.completion".into(),
-            created: now_secs(),
-            model: self.model.clone(),
-            choices: vec![ChatCompletionChoice {
-                index: 0,
-                message: Message {
-                    role: Role::Assistant,
-                    content: if text.is_empty() { None } else { Some(MessageContent::Text(text)) },
-                    name: None,
-                    tool_calls: None,
-                    tool_call_id: None,
-                },
-                finish_reason: Some("stop".into()),
-            }],
-            usage,
-        }
+        })
+        .collect();
+    let mut body = json!({"contents": contents});
+    if !system.is_empty() {
+        body["systemInstruction"] = json!({"parts": system});
+    }
+    let mut gen = json!({});
+    if let Some(t) = req.temperature {
+        gen["temperature"] = json!(t);
+    }
+    if let Some(p) = req.top_p {
+        gen["topP"] = json!(p);
+    }
+    if let Some(m) = req.max_tokens {
+        gen["maxOutputTokens"] = json!(m);
+    }
+    if let Some(stop) = &req.stop {
+        gen["stopSequences"] = json!(stop);
+    }
+    body["generationConfig"] = gen;
+    for (k, v) in &req.extra {
+        body[k.as_str()] = v.clone();
+    }
+    Ok(body)
+}
+
+/// Shared response translation; `id_prefix` differs per provider.
+pub fn translate_response(model: &str, v: &Value, id_prefix: &str) -> ChatCompletionResponse {
+    let text: String = v["candidates"]
+        .as_array()
+        .and_then(|c| c.first())
+        .and_then(|c| c["content"]["parts"].as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+    let usage = Usage {
+        prompt_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
+        completion_tokens: v["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(0),
+        total_tokens: v["usageMetadata"]["totalTokenCount"].as_u64().unwrap_or(0),
+    };
+    ChatCompletionResponse {
+        id: gen_id(id_prefix),
+        object: "chat.completion".into(),
+        created: now_secs(),
+        model: model.to_string(),
+        choices: vec![ChatCompletionChoice {
+            index: 0,
+            message: Message {
+                role: Role::Assistant,
+                content: if text.is_empty() { None } else { Some(MessageContent::Text(text)) },
+                name: None,
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            finish_reason: Some("stop".into()),
+        }],
+        usage,
     }
 }
 

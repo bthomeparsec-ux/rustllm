@@ -6,9 +6,11 @@ pub mod gemini;
 pub mod openai;
 pub mod sigv4;
 pub mod sse;
+pub mod vertex;
 
 pub use anthropic::AnthropicProvider;
 pub use bedrock::BedrockProvider;
+pub use vertex::VertexProvider;
 pub use cohere::CohereProvider;
 pub use gemini::GeminiProvider;
 pub use openai::OpenAiProvider;
@@ -41,8 +43,14 @@ pub fn from_model_string(
             base,
             api_key,
         )),
-        "gemini" | "vertex_ai" => {
+        "gemini" => {
             std::sync::Arc::new(GeminiProvider::with_base(model_name, base, api_key))
+        }
+        "vertex" | "vertex_ai" => {
+            // api_key here is the OAuth access token; base defaults handled by caller
+            std::sync::Arc::new(VertexProvider::with_base(
+                model_name, "", "", api_key, base,
+            ))
         }
         "cohere" => std::sync::Arc::new(CohereProvider::with_base(model_name, base, api_key)),
         _ => std::sync::Arc::new(OpenAiProvider::new(model_name, base, api_key)),

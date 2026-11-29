@@ -34,6 +34,27 @@ general_settings:
 async fn spawn_mock_upstream() -> String {
     let app = axum::Router::new()
         .route(
+        "/v1/batches",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            axum::Json(json!({
+                "id": "batch_1",
+                "object": "batch",
+                "status": "queued",
+                "model": body["model"],
+            }))
+        }),
+    )
+        .route(
+        "/v1/files",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            axum::Json(json!({
+                "id": "file_1",
+                "object": "file",
+                "filename": body["filename"],
+            }))
+        }),
+    )
+        .route(
         "/v1/completions",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             axum::Json(json!({

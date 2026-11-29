@@ -249,6 +249,24 @@ impl ChatProvider for OpenAiProvider {
         resp.json().await.map_err(|e| map_upstream(e, Some(status)))
     }
 
+    async fn passthrough(&self, path: &str, body: Value) -> Result<Value> {
+        let url = format!("{}/{path}", self.api_base);
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(url)
+            .headers(self.auth_headers())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| map_upstream(e, None))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(LiteLLMError::Upstream { status: status.as_u16(), body: text });
+        }
+        resp.json().await.map_err(|e| map_upstream(e, Some(status)))
+    }
+
     async fn embeddings(&self, req: &EmbeddingRequest) -> Result<EmbeddingResponse> {
         let client = reqwest::Client::new();
         let mut body = Map::new();
