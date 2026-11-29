@@ -17,6 +17,11 @@ model_list:
       model: openai/streaming-model
       api_base: __UPSTREAM__
       api_key: test-key
+  - model_name: slow-model
+    litellm_params:
+      model: openai/slow-model
+      api_base: __UPSTREAM__
+      api_key: test-key
 
 litellm_settings:
   num_retries: 1
@@ -30,6 +35,9 @@ async fn spawn_mock_upstream() -> String {
     let app = axum::Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            if body["model"].as_str().unwrap_or_default().contains("slow") {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
             if body["stream"].as_bool().unwrap_or(false) {
                 let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\ndata: [DONE]\n\n";
                 axum::response::Response::builder()
@@ -419,4 +427,181 @@ async fn e2e_persistence_survives_restart() {
     assert!(spend["total_requests"].as_u64().unwrap() >= 2, "spend restored: {spend}");
 
     let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn e2e_key_update_endpoint() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (_, key_body, _) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "updatable", "models": ["gpt-4o"]})),
+    )
+    .await;
+    let vk = key_body["key"].as_str().unwrap().to_string();
+
+    // unknown key -> 404; non-master -> 401; missing field -> 400
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"key": "sk-unknown", "max_budget": 1.0})),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        &vk,
+        Some(json!({"key": &vk, "max_budget": 1.0})),
+    )
+    .await;
+    assert_eq!(status, 401);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"max_budget": 1.0})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    // lower the budget to a value already exceeded by nothing -> then spend,
+    // then verify a subsequent request is blocked by the new budget
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"key": &vk, "max_budget": 0.00005, "rpm_limit": 10})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["max_budget"], 0.00005);
+    assert_eq!(body["rpm_limit"], 10);
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 429, "new budget enforced, body: {body}");
+
+    // unblock-style update: raise budget again and it works
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"key": &vk, "max_budget": 10.0})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn e2e_expired_key_rejected() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let past = 1; // 1970, always expired
+    let (_, key_body, _) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "expired", "models": ["gpt-4o"], "expires_at": past})),
+    )
+    .await;
+    let vk = key_body["key"].as_str().unwrap().to_string();
+    assert_eq!(key_body["expires_at"], past);
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": []})),
+    )
+    .await;
+    assert_eq!(status, 401, "expired key must be rejected, body: {body}");
+}
+
+#[tokio::test]
+async fn e2e_max_parallel_requests_enforced() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (_, key_body, _) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "capped", "models": ["slow-model"], "max_parallel_requests": 1})),
+    )
+    .await;
+    let vk = key_body["key"].as_str().unwrap().to_string();
+
+    let body = json!({"model": "slow-model", "messages": [{"role": "user", "content": "hi"}]});
+    let req_str = serde_json::to_string(&body).unwrap();
+    let mk = |app: axum::Router, key: String, req: String| async move {
+        let r = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(Body::from(req))
+            .unwrap();
+        use tower::ServiceExt;
+        let resp = app.oneshot(r).await.unwrap();
+        resp.status()
+    };
+    let (a, b) = tokio::join!(
+        mk(app.clone(), vk.clone(), req_str.clone()),
+        mk(app.clone(), vk.clone(), req_str.clone()),
+    );
+    let mut got = vec![a.as_u16(), b.as_u16()];
+    got.sort();
+    assert_eq!(got, vec![200, 429], "one must pass, the other must hit the parallel limit");
+
+    // after completion the slot is released
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "slow-model", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
 }

@@ -53,7 +53,9 @@ fn error_response(err: &LiteLLMError) -> Response {
 
 fn key_error_response(err: &KeyError) -> Response {
     let status = match err {
-        KeyError::RpmExceeded(_) | KeyError::BudgetExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+        KeyError::RpmExceeded(_)
+        | KeyError::BudgetExceeded { .. }
+        | KeyError::ParallelLimit(_) => StatusCode::TOO_MANY_REQUESTS,
         KeyError::Unauthorized | KeyError::Blocked | KeyError::Expired => StatusCode::UNAUTHORIZED,
         KeyError::ModelNotAllowed(_) => StatusCode::FORBIDDEN,
     };
@@ -155,6 +157,11 @@ async fn chat_completions(
                 return key_error_response(&KeyError::RpmExceeded(rpm));
             }
         }
+        if let Some(limit) = vk.max_parallel_requests {
+            if let Err(e) = state.spend.begin_parallel(&api_key, limit) {
+                return key_error_response(&e);
+            }
+        }
     }
     let spent = state.spend.spend_of(&api_key).total_spend;
     if let Err(e) = state.keys.check_budget(Some(&api_key), spent) {
@@ -162,6 +169,13 @@ async fn chat_completions(
     }
 
     if req.stream {
+        if let Some(vk) = state.keys.get(&api_key) {
+            if let Some(limit) = vk.max_parallel_requests {
+                if let Err(e) = state.spend.begin_parallel(&api_key, limit) {
+                    return key_error_response(&e);
+                }
+            }
+        }
         stream_response(state, api_key, req).await
     } else {
         match state.router.chat(&req).await {
@@ -172,11 +186,13 @@ async fn chat_completions(
                 state
                     .spend
                     .record(&api_key, cost, resp.usage.total_tokens);
+                state.spend.finish_parallel(&api_key);
                 crate::persist::persist_if_configured(&state);
                 Json(resp).into_response()
             }
             Err(e) => {
                 record_failure_spend(&state, &api_key);
+                state.spend.finish_parallel(&api_key);
                 error_response(&e)
             }
         }
@@ -226,6 +242,7 @@ async fn stream_response(state: SharedState, api_key: String, req: ChatRequest) 
         let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
         let cost = state.router.usage_cost(&model, &usage);
         state.spend.record(&api_key, cost, usage.total_tokens);
+        state.spend.finish_parallel(&api_key);
         crate::persist::persist_if_configured(&state);
     });
     let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
@@ -303,8 +320,22 @@ async fn key_generate(
         }),
         body["rpm_limit"].as_u64().map(|v| v as u32),
     );
+    let mut response = vk.clone();
+    if body.get("max_parallel_requests").is_some() || body.get("expires_at").is_some() {
+        state.keys.update(&vk.key, &crate::keys::KeyPatch {
+            max_budget: None,
+            models: None,
+            rpm_limit: None,
+            max_parallel_requests: body["max_parallel_requests"].as_u64().map(|v| v as u32),
+            expires_at: body["expires_at"].as_u64(),
+            blocked: None,
+        });
+        if let Some(patched) = state.keys.get(&vk.key) {
+            response = patched;
+        }
+    }
     crate::persist::persist_if_configured(&state);
-    Json(serde_json::to_value(vk).unwrap_or_default()).into_response()
+    Json(serde_json::to_value(response).unwrap_or_default()).into_response()
 }
 
 async fn key_info(
@@ -454,6 +485,43 @@ async fn model_delete(
     Json(json!({"model_name": model, "deleted": removed})).into_response()
 }
 
+async fn key_update(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let Some(key) = body["key"].as_str().map(|s| s.to_string()) else {
+        return error_response(&LiteLLMError::BadRequest("missing field: key".into()));
+    };
+    let patch = crate::keys::KeyPatch {
+        max_budget: body.get("max_budget").map(|v| v.as_f64()),
+        models: body.get("models").and_then(|v| v.as_array()).map(|a| {
+            Some(
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        rpm_limit: body["rpm_limit"].as_u64().map(|v| v as u32),
+        max_parallel_requests: body["max_parallel_requests"].as_u64().map(|v| v as u32),
+        expires_at: body["expires_at"].as_u64(),
+        blocked: body["blocked"].as_bool(),
+    };
+    match state.keys.update(&key, &patch) {
+        Some(vk) => {
+            crate::persist::persist_if_configured(&state);
+            Json(serde_json::to_value(vk).unwrap_or_default()).into_response()
+        }
+        None => error_response(&LiteLLMError::NotFound(format!("key not found"))),
+    }
+}
+
 async fn block_key(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -491,6 +559,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/model/new", post(model_new))
         .route("/model/delete", post(model_delete))
         .route("/key/info", get(key_info))
+        .route("/key/update", post(key_update))
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))
         .fallback(not_found)

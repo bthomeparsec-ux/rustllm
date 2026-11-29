@@ -37,6 +37,8 @@ pub enum KeyError {
     ModelNotAllowed(String),
     #[error("rpm limit exceeded: {0} rpm")]
     RpmExceeded(u32),
+    #[error("max parallel requests exceeded: {0}")]
+    ParallelLimit(u32),
 }
 
 impl KeyStore {
@@ -76,6 +78,32 @@ impl KeyStore {
 
     pub fn get(&self, key: &str) -> Option<VirtualKey> {
         self.keys.lock().unwrap().get(key).cloned()
+    }
+
+    /// Patch selected fields of a virtual key. Returns the updated key or
+    /// None when the key does not exist.
+    pub fn update(&self, key: &str, patch: &KeyPatch) -> Option<VirtualKey> {
+        let mut map = self.keys.lock().unwrap();
+        let vk = map.get_mut(key)?;
+        if let Some(v) = patch.max_budget.as_ref() {
+            vk.max_budget = *v;
+        }
+        if let Some(v) = patch.models.as_ref() {
+            vk.models = v.clone();
+        }
+        if let Some(v) = patch.rpm_limit {
+            vk.rpm_limit = Some(v);
+        }
+        if let Some(v) = patch.max_parallel_requests {
+            vk.max_parallel_requests = Some(v);
+        }
+        if let Some(v) = patch.expires_at {
+            vk.expires_at = Some(v);
+        }
+        if let Some(v) = patch.blocked {
+            vk.blocked = v;
+        }
+        Some(vk.clone())
     }
 
     pub fn block(&self, key: &str) {
@@ -133,6 +161,17 @@ impl KeyStore {
     }
 }
 
+/// Partial update for a virtual key (admin /key/update).
+#[derive(Debug, Default, Clone)]
+pub struct KeyPatch {
+    pub max_budget: Option<Option<f64>>,
+    pub models: Option<Option<Vec<String>>>,
+    pub rpm_limit: Option<u32>,
+    pub max_parallel_requests: Option<u32>,
+    pub expires_at: Option<u64>,
+    pub blocked: Option<bool>,
+}
+
 /// In-memory spend/rpm tracker per key.
 #[derive(Debug, Default)]
 pub struct SpendTracker {
@@ -146,6 +185,7 @@ pub struct KeySpend {
     pub total_tokens: u64,
     pub rpm_window_start: Option<std::time::Instant>,
     pub rpm_count: u32,
+    pub in_flight: u32,
 }
 
 impl SpendTracker {
@@ -180,6 +220,28 @@ impl SpendTracker {
                 true
             }
         }
+    }
+
+    /// Reserve a slot for an in-flight request. Fails when the key already
+    /// holds `limit` concurrent requests.
+    pub fn begin_parallel(&self, key: &str, limit: u32) -> Result<(), KeyError> {
+        let mut map = self.inner.lock().unwrap();
+        let entry = map.entry(key.to_string()).or_default();
+        if entry.in_flight >= limit {
+            return Err(KeyError::ParallelLimit(limit));
+        }
+        entry.in_flight += 1;
+        Ok(())
+    }
+
+    pub fn finish_parallel(&self, key: &str) {
+        if let Some(e) = self.inner.lock().unwrap().get_mut(key) {
+            e.in_flight = e.in_flight.saturating_sub(1);
+        }
+    }
+
+    pub fn in_flight(&self, key: &str) -> u32 {
+        self.inner.lock().unwrap().get(key).map(|e| e.in_flight).unwrap_or(0)
     }
 
     pub fn spend_of(&self, key: &str) -> KeySpend {
@@ -292,5 +354,75 @@ mod tests {
         assert!((g - 0.3).abs() < 1e-9);
         assert_eq!(r, 2);
         assert_eq!(t, 300);
+    }
+}
+
+#[cfg(test)]
+mod update_and_parallel_tests {
+    use super::*;
+
+    #[test]
+    fn update_patches_only_provided_fields() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        let vk = store.generate("alias", Some(1.0), Some(vec!["m1".into()]), Some(5));
+        let patched = store
+            .update(&vk.key, &KeyPatch { max_budget: Some(Some(9.0)), ..Default::default() })
+            .unwrap();
+        assert_eq!(patched.max_budget, Some(9.0));
+        assert_eq!(patched.models, Some(vec!["m1".into()]));
+        assert_eq!(patched.rpm_limit, Some(5));
+        let patched = store
+            .update(&vk.key, &KeyPatch { models: Some(None), ..Default::default() })
+            .unwrap();
+        assert_eq!(patched.models, None);
+        assert_eq!(patched.max_budget, Some(9.0));
+        // untouched fields survive across patches
+        let vk_now = store.get(&vk.key).unwrap();
+        assert_eq!(vk_now.key_alias, "alias");
+    }
+
+    #[test]
+    fn update_unknown_key_returns_none() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        assert!(store.update("sk-nope", &KeyPatch::default()).is_none());
+    }
+
+    #[test]
+    fn update_block_unblock() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        let vk = store.generate("b", None, None, None);
+        store.update(&vk.key, &KeyPatch { blocked: Some(true), ..Default::default() });
+        assert!(matches!(
+            store.authenticate(Some(&vk.key), "m"),
+            Err(KeyError::Blocked)
+        ));
+        store.update(&vk.key, &KeyPatch { blocked: Some(false), ..Default::default() });
+        assert!(store.authenticate(Some(&vk.key), "m").is_ok());
+    }
+
+    #[test]
+    fn parallel_slots_enforced_and_released() {
+        let t = SpendTracker::new();
+        assert!(t.begin_parallel("k", 1).is_ok());
+        assert!(matches!(t.begin_parallel("k", 1), Err(KeyError::ParallelLimit(1))));
+        t.finish_parallel("k");
+        assert!(t.begin_parallel("k", 1).is_ok());
+        t.finish_parallel("k");
+        t.finish_parallel("k"); // saturating, no underflow
+        assert_eq!(t.in_flight("k"), 0);
+    }
+
+    #[test]
+    fn expired_key_detected() {
+        let store = KeyStore::new(Some("sk-master".into()));
+        let vk = store.generate("e", None, None, None);
+        store.update(&vk.key, &KeyPatch { expires_at: Some(1), ..Default::default() });
+        assert!(matches!(
+            store.authenticate(Some(&vk.key), "m"),
+            Err(KeyError::Expired)
+        ));
+        let future = litellm_core::now_secs() + 3600;
+        store.update(&vk.key, &KeyPatch { expires_at: Some(future), ..Default::default() });
+        assert!(store.authenticate(Some(&vk.key), "m").is_ok());
     }
 }
