@@ -1,0 +1,478 @@
+use crate::keys::{KeyError, KeyStore, SpendTracker};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::sse::{Event, KeepAlive, Sse},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router as AxumRouter,
+};
+use futures::StreamExt;
+use litellm_core::{
+    ChatRequest, EmbeddingRequest, ErrorBody, LiteLLMError, Message,
+    StreamEvent, Usage,
+};
+use litellm_router::{ProxyConfig, Router};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+
+pub struct AppState {
+    pub router: Router,
+    pub config: ProxyConfig,
+    pub keys: KeyStore,
+    pub spend: SpendTracker,
+}
+
+pub type SharedState = Arc<AppState>;
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+        .or_else(|| {
+            headers
+                .get("x-api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+        })
+}
+
+fn error_response(err: &LiteLLMError) -> Response {
+    let body = ErrorBody::from(err);
+    let status =
+        StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (
+        status,
+        Json(serde_json::to_value(body).unwrap_or_default()),
+    )
+        .into_response()
+}
+
+fn key_error_response(err: &KeyError) -> Response {
+    let status = match err {
+        KeyError::RpmExceeded(_) | KeyError::BudgetExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+        KeyError::Unauthorized | KeyError::Blocked | KeyError::Expired => StatusCode::UNAUTHORIZED,
+        KeyError::ModelNotAllowed(_) => StatusCode::FORBIDDEN,
+    };
+    let body = json!({
+        "error": {
+            "message": err.to_string(),
+            "type": "auth_error",
+            "code": status.as_u16().to_string(),
+        }
+    });
+    (status, Json(body)).into_response()
+}
+
+fn auth_error(key: Option<&str>) -> Response {
+    let _err = KeyError::Unauthorized;
+    let _ = key;
+    let body = json!({
+        "error": {
+            "message": "Invalid or missing API key. Pass it as `Authorization: Bearer <key>`.",
+            "type": "auth_error",
+            "code": "401",
+        }
+    });
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+/// Parse an OpenAI chat completion JSON body into the generic ChatRequest.
+pub fn parse_chat_request(body: &Value) -> Result<ChatRequest, LiteLLMError> {
+    let model = body["model"]
+        .as_str()
+        .ok_or_else(|| LiteLLMError::BadRequest("missing field: model".into()))?
+        .to_string();
+    let messages: Vec<Message> = serde_json::from_value(body["messages"].clone())
+        .map_err(|e| LiteLLMError::BadRequest(format!("missing or bad field messages: {e}")))?;
+    let mut req = ChatRequest::new(model, messages);
+    req.stream = body["stream"].as_bool().unwrap_or(false);
+    req.temperature = body["temperature"].as_f64();
+    req.top_p = body["top_p"].as_f64();
+    req.max_tokens = body["max_tokens"]
+        .as_u64()
+        .or_else(|| body["max_completion_tokens"].as_u64());
+    req.tools = if body["tools"].is_null() {
+        None
+    } else {
+        Some(
+            serde_json::from_value(body["tools"].clone())
+                .map_err(|e| LiteLLMError::BadRequest(format!("bad tools: {e}")))?,
+        )
+    };
+    req.tool_choice = body.get("tool_choice").filter(|v| !v.is_null()).cloned();
+    req.stop = body.get("stop").and_then(|v| v.as_array()).map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect()
+    });
+    req.user = body["user"].as_str().map(|s| s.to_string());
+    req.response_format = body.get("response_format").filter(|v| !v.is_null()).cloned();
+    const KNOWN: &[&str] = &[
+        "model", "messages", "stream", "temperature", "top_p", "max_tokens",
+        "max_completion_tokens", "tools", "tool_choice", "stop", "user", "response_format",
+    ];
+    if let Some(obj) = body.as_object() {
+        for (k, v) in obj {
+            if !KNOWN.contains(&k.as_str()) {
+                req.extra.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok(req)
+}
+
+async fn chat_completions(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let api_key = bearer(&headers);
+    let Some(api_key) = api_key else {
+        return auth_error(None);
+    };
+
+    let req = match parse_chat_request(&body) {
+        Ok(r) => r,
+        Err(e) => return error_response(&e),
+    };
+
+    if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
+        return key_error_response(&e);
+    }
+    if !state.router.has_model(&req.model) {
+        return error_response(&LiteLLMError::NotFound(format!(
+            "model `{}` not found; call GET /v1/models to see available models",
+            req.model
+        )));
+    }
+    if let Some(vk) = state.keys.get(&api_key) {
+        if let Some(rpm) = vk.rpm_limit {
+            if !state.spend.check_rpm(&api_key, rpm) {
+                return key_error_response(&KeyError::RpmExceeded(rpm));
+            }
+        }
+    }
+    let spent = state.spend.spend_of(&api_key).total_spend;
+    if let Err(e) = state.keys.check_budget(Some(&api_key), spent) {
+        return key_error_response(&e);
+    }
+
+    if req.stream {
+        stream_response(state, api_key, req).await
+    } else {
+        match state.router.chat(&req).await {
+            Ok(resp) => {
+                let cost = state
+                    .router
+                    .usage_cost(&resp.model, &resp.usage);
+                state
+                    .spend
+                    .record(&api_key, cost, resp.usage.total_tokens);
+                Json(resp).into_response()
+            }
+            Err(e) => {
+                record_failure_spend(&state, &api_key);
+                error_response(&e)
+            }
+        }
+    }
+}
+
+fn record_failure_spend(state: &SharedState, api_key: &str) {
+    state.spend.record(api_key, 0.0, 0);
+}
+
+async fn stream_response(state: SharedState, api_key: String, req: ChatRequest) -> Response {
+    let model = req.model.clone();
+    let stream = state.router.stream(&req);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
+    tokio::spawn(async move {
+        let mut usage = Usage::zero();
+        let mut stream = Box::pin(stream);
+        while let Some(item) = stream.next().await {
+            let ev = match item {
+                Ok(e) => e,
+                Err(err) => {
+                    let body = ErrorBody::from(&err);
+                    if let Ok(v) = serde_json::to_string(&body) {
+                        let _ = tx.send(Ok(Event::default().data(v))).await;
+                    }
+                    break;
+                }
+            };
+            match ev {
+                StreamEvent::Chunk(chunk) => {
+                    for choice in &chunk.choices {
+                        if let Some(fr) = &choice.finish_reason {
+                            let _ = fr;
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_string(&chunk) {
+                        if tx.send(Ok(Event::default().data(v))).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                StreamEvent::Done(u) => {
+                    usage.add(&u);
+                }
+            }
+        }
+        let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+        let cost = state.router.usage_cost(&model, &usage);
+        state.spend.record(&api_key, cost, usage.total_tokens);
+    });
+    let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    Sse::new(body_stream.map(|r| Ok::<_, std::convert::Infallible>(r.expect("infallible"))))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn embeddings(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    let req: EmbeddingRequest = match serde_json::from_value(body) {
+        Ok(r) => r,
+        Err(e) => return error_response(&LiteLLMError::BadRequest(e.to_string())),
+    };
+    if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
+        return key_error_response(&e);
+    }
+    match state.router.embeddings(&req).await {
+        Ok(resp) => {
+            state.spend.record(&api_key, 0.0, resp.usage.total_tokens);
+            Json(resp).into_response()
+        }
+        Err(e) => error_response(&e),
+    }
+}
+
+async fn list_models(State(state): State<SharedState>) -> Response {
+    let data: Vec<Value> = state
+        .router
+        .model_names()
+        .into_iter()
+        .map(|id| json!({"id": id, "object": "model", "owned_by": "litellm-rs"}))
+        .collect();
+    Json(json!({"object": "list", "data": data})).into_response()
+}
+
+async fn health_liveliness() -> &'static str {
+    "I'm alive!"
+}
+
+async fn health_readiness(State(state): State<SharedState>) -> Response {
+    let healthy = !state.router.model_names().is_empty();
+    let body = json!({
+        "status": if healthy { "healthy" } else { "unhealthy" },
+        "models_configured": state.router.model_names().len(),
+    });
+    let status = if healthy { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (status, Json(body)).into_response()
+}
+
+async fn key_generate(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let vk = state.keys.generate(
+        body["key_alias"].as_str().unwrap_or("default-key"),
+        body["max_budget"].as_f64(),
+        body.get("models").and_then(|m| m.as_array()).map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        }),
+        body["rpm_limit"].as_u64().map(|v| v as u32),
+    );
+    Json(serde_json::to_value(vk).unwrap_or_default()).into_response()
+}
+
+async fn key_info(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let keys: Vec<Value> = state
+        .keys
+        .all_keys()
+        .into_iter()
+        .map(|vk| {
+            let spend = state.spend.spend_of(&vk.key);
+            json!({
+                "key": mask_key(&vk.key),
+                "alias": vk.key_alias,
+                "max_budget": vk.max_budget,
+                "spend": spend.total_spend,
+                "total_requests": spend.total_requests,
+                "rpm_limit": vk.rpm_limit,
+                "models": vk.models,
+                "blocked": vk.blocked,
+            })
+        })
+        .collect();
+    Json(json!({"keys": keys})).into_response()
+}
+
+fn mask_key(key: &str) -> String {
+    if key.len() > 8 {
+        format!("{}...{}", &key[..8], &key[key.len() - 4..])
+    } else {
+        key.to_string()
+    }
+}
+
+async fn global_spend(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let (spend, requests, tokens) = state.spend.global_spend();
+    Json(json!({
+        "total_spend": spend,
+        "total_requests": requests,
+        "total_tokens": tokens,
+    }))
+    .into_response()
+}
+
+async fn block_key(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    match body["key"].as_str() {
+        Some(k) => {
+            state.keys.block(k);
+            Json(json!({"blocked": k})).into_response()
+        }
+        None => error_response(&LiteLLMError::BadRequest("missing field: key".into())),
+    }
+}
+
+async fn not_found() -> Response {
+    error_response(&LiteLLMError::NotFound("route not found".into()))
+}
+
+pub fn build_app(state: SharedState) -> AxumRouter {
+    AxumRouter::new()
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/embeddings", post(embeddings))
+        .route("/v1/models", get(list_models))
+        .route("/health/liveliness", get(health_liveliness))
+        .route("/health/readiness", get(health_readiness))
+        .route("/key/generate", post(key_generate))
+        .route("/key/info", get(key_info))
+        .route("/key/block", post(block_key))
+        .route("/global/spend", get(global_spend))
+        .fallback(not_found)
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_full_chat_request() {
+        let body = json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}],
+            "stream": true,
+            "temperature": 0.5,
+            "top_p": 0.9,
+            "max_tokens": 128,
+            "stop": ["\n"],
+            "user": "u1",
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+            "tool_choice": "auto",
+            "response_format": {"type": "json_object"},
+            "presence_penalty": 0.1
+        });
+        let r = parse_chat_request(&body).unwrap();
+        assert_eq!(r.model, "gpt-4o");
+        assert_eq!(r.messages.len(), 2);
+        assert!(r.stream);
+        assert_eq!(r.temperature, Some(0.5));
+        assert_eq!(r.top_p, Some(0.9));
+        assert_eq!(r.max_tokens, Some(128));
+        assert_eq!(r.stop, Some(vec!["\n".into()]));
+        assert_eq!(r.user.as_deref(), Some("u1"));
+        assert_eq!(r.tools.as_ref().unwrap()[0].function.name, "f");
+        assert_eq!(r.tool_choice, Some(json!("auto")));
+        assert_eq!(r.extra.get("presence_penalty"), Some(&json!(0.1)));
+    }
+
+    #[test]
+    fn accepts_max_completion_tokens_alias() {
+        let body = json!({
+            "model": "o1",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 4096
+        });
+        let r = parse_chat_request(&body).unwrap();
+        assert_eq!(r.max_tokens, Some(4096));
+    }
+
+    #[test]
+    fn rejects_missing_model_and_bad_messages() {
+        assert!(parse_chat_request(&json!({"messages": []})).is_err());
+        assert!(parse_chat_request(&json!({"model": "m"})).is_err());
+        assert!(parse_chat_request(&json!({"model": "m", "messages": "not-a-list"})).is_err());
+    }
+
+    #[test]
+    fn parses_multipart_content() {
+        let body = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {"type": "image_url", "image_url": {"url": "https://x/y.png"}}
+                ]
+            }]
+        });
+        let r = parse_chat_request(&body).unwrap();
+        assert_eq!(r.messages.len(), 1);
+        assert_eq!(r.messages[0].content.as_ref().unwrap().text(), "look");
+    }
+
+    #[test]
+    fn mask_key_works() {
+        assert_eq!(mask_key("sk-abcdefgh"), "sk-abcde...efgh");
+        assert_eq!(mask_key("short"), "short");
+    }
+}

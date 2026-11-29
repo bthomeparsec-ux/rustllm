@@ -1,0 +1,259 @@
+use axum::body::Body;
+use http_body_util::BodyExt;
+use litellm_proxy::routes::build_app;
+use litellm_proxy::{load_state_from_yaml, SharedState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const CONFIG: &str = r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: __UPSTREAM__
+      api_key: test-key
+  - model_name: streaming-model
+    litellm_params:
+      model: openai/streaming-model
+      api_base: __UPSTREAM__
+      api_key: test-key
+
+litellm_settings:
+  num_retries: 1
+  request_timeout_ms: 5000
+
+general_settings:
+  master_key: sk-master-test
+"#;
+
+async fn spawn_mock_upstream() -> String {
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            if body["stream"].as_bool().unwrap_or(false) {
+                let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\ndata: [DONE]\n\n";
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            } else {
+                axum::response::IntoResponse::into_response(axum::Json(json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Hello from mock"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+                })))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/v1")
+}
+
+async fn make_state(upstream: &str) -> SharedState {
+    let cfg = CONFIG.replace("__UPSTREAM__", upstream);
+    load_state_from_yaml(&cfg).unwrap()
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    key: &str,
+    body: Option<Value>,
+) -> (http::StatusCode, Value, String) {
+    let mut builder = axum::http::Request::builder().method(method).uri(uri);
+    if !key.is_empty() {
+        builder = builder.header("authorization", format!("Bearer {key}"));
+    }
+    let req = match body {
+        Some(b) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_string(&b).unwrap()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let is_sse = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("text/event-stream"))
+        .unwrap_or(false);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    let json = if is_sse {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, json, text)
+}
+
+#[tokio::test]
+async fn e2e_chat_non_streaming() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "Hello from mock");
+    assert_eq!(body["model"], "gpt-4o");
+    assert_eq!(body["usage"]["total_tokens"], 15);
+
+    let (_, spend, _) = call(&app, "GET", "/global/spend", "sk-master-test", None).await;
+    assert!(spend["total_requests"].as_u64().unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn e2e_auth_required() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "",
+        Some(json!({"model": "gpt-4o", "messages": []})),
+    )
+    .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"]["type"], "auth_error");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-wrong",
+        Some(json!({"model": "gpt-4o", "messages": []})),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn e2e_virtual_keys_and_budget() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    let (status, key_body, _) = call(
+        &app,
+        "POST",
+        "/key/generate",
+        "sk-master-test",
+        Some(json!({"key_alias": "team-a", "max_budget": 0.00005, "models": ["gpt-4o"]})), 
+    )
+    .await;
+    assert_eq!(status, 200);
+    let vk = key_body["key"].as_str().unwrap().to_string();
+
+    // model not allowed for a key scoped to streaming-model? use wrong model
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "streaming-model", "messages": []})),
+    )
+    .await;
+    assert_eq!(status, 403, "body: {body}");
+
+    // allowed model works
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // budget exhausted -> 429
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &vk,
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 429, "body: {body}");
+
+    // key management is master-only
+    let (status, _, _) = call(&app, "GET", "/key/info", &vk, None).await;
+    assert_eq!(status, 401);
+    let (status, _, _) = call(&app, "GET", "/key/info", "sk-master-test", None).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn e2e_streaming_sse() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (status, _, sse) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({
+            "model": "streaming-model",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(sse.contains("chat.completion.chunk"), "sse: {sse}");
+    assert!(sse.contains("\"role\":\"assistant\""));
+    assert!(sse.contains("Hel"));
+    assert!(sse.contains("lo"));
+    assert!(sse.contains("[DONE]"));
+}
+
+#[tokio::test]
+async fn e2e_models_and_health() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (status, _, body) = call(&app, "GET", "/v1/models", "", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.to_string().contains("gpt-4o"));
+
+    let (status, _, _) = call(&app, "GET", "/health/liveliness", "", None).await;
+    assert_eq!(status, 200);
+
+    let (status, _, _) = call(&app, "GET", "/health/readiness", "", None).await;
+    assert_eq!(status, 200);
+
+    let (status, _, _) = call(&app, "GET", "/does/not/exist", "", None).await;
+    assert_eq!(status, 404);
+}
