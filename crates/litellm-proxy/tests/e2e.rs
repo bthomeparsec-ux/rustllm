@@ -682,3 +682,56 @@ async fn e2e_spend_logs() {
     }
     assert!(found_stream_log, "stream request must be logged");
 }
+
+#[tokio::test]
+async fn e2e_metrics_endpoint() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // public endpoint, prometheus text format
+    let (status, _, body) = call(&app, "GET", "/metrics", "", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "");
+
+    // one successful request + one unknown-model failure
+    let (_, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    let (_, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "no-such-model", "messages": []})),
+    )
+    .await;
+
+    let (status, _, body) = call(&app, "GET", "/metrics", "", None).await;
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("rustllm_requests_total{status=\"200\",model=\"gpt-4o\"} 1"),
+        "body: {body}"
+    );
+    assert!(
+        body.contains("rustllm_requests_total{status=\"404\",model=\"no-such-model\"} 1"),
+        "body: {body}"
+    );
+    assert!(
+        body.contains("rustllm_tokens_total{direction=\"prompt\",model=\"gpt-4o\"} 10"),
+        "body: {body}"
+    );
+    assert!(
+        body.contains("rustllm_tokens_total{direction=\"completion\",model=\"gpt-4o\"} 5"),
+        "body: {body}"
+    );
+    assert!(
+        body.contains("rustllm_spend_dollars_total "),
+        "body: {body}"
+    );
+}

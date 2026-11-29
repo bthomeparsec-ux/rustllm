@@ -22,6 +22,7 @@ pub struct AppState {
     pub keys: KeyStore,
     pub spend: SpendTracker,
     pub logs: crate::logs::LogStore,
+    pub metrics: crate::metrics::MetricsStore,
     pub persist_path: Option<std::path::PathBuf>,
 }
 
@@ -153,6 +154,7 @@ async fn chat_completions(
             "model `{}` not found; call GET /v1/models to see available models",
             req.model
         ));
+        state.metrics.inc_counter("rustllm_requests_total", &[("status", "404"), ("model", &req.model)]);
         state.logs.record(crate::logs::RequestLog {
             request_id,
             timestamp: litellm_core::now_secs(),
@@ -204,6 +206,10 @@ async fn chat_completions(
                     .spend
                     .record(&api_key, cost, resp.usage.total_tokens);
                 state.spend.finish_parallel(&api_key);
+                state.metrics.add_counter("rustllm_tokens_total", &[("direction", "prompt"), ("model", &resp.model)], resp.usage.prompt_tokens);
+                state.metrics.add_counter("rustllm_tokens_total", &[("direction", "completion"), ("model", &resp.model)], resp.usage.completion_tokens);
+                state.metrics.add_counter("rustllm_spend_dollars_total", &[], (cost * 1_000_000.0) as u64);
+                state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &resp.model)]);
                 state.logs.record(crate::logs::RequestLog {
                     request_id: request_id.clone(),
                     timestamp: litellm_core::now_secs(),
@@ -223,6 +229,7 @@ async fn chat_completions(
             Err(e) => {
                 record_failure_spend(&state, &api_key);
                 state.spend.finish_parallel(&api_key);
+                state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &req.model)]);
                 state.logs.record(crate::logs::RequestLog {
                     request_id: request_id.clone(),
                     timestamp: litellm_core::now_secs(),
@@ -292,6 +299,10 @@ async fn stream_response(
         let cost = state.router.usage_cost(&model, &usage);
         state.spend.record(&api_key, cost, usage.total_tokens);
         state.spend.finish_parallel(&api_key);
+        state.metrics.add_counter("rustllm_tokens_total", &[("direction", "prompt"), ("model", &model)], usage.prompt_tokens);
+        state.metrics.add_counter("rustllm_tokens_total", &[("direction", "completion"), ("model", &model)], usage.completion_tokens);
+        state.metrics.add_counter("rustllm_spend_dollars_total", &[], (cost * 1_000_000.0) as u64);
+        state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
         state.logs.record(crate::logs::RequestLog {
             request_id,
             timestamp: litellm_core::now_secs(),
@@ -598,6 +609,15 @@ async fn spend_logs(
     Json(json!({"logs": logs, "count": logs.len()})).into_response()
 }
 
+async fn metrics_endpoint(State(state): State<SharedState>) -> Response {
+    let body = state.metrics.render();
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        body,
+    )
+        .into_response()
+}
+
 async fn block_key(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -639,6 +659,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))
         .route("/spend/logs", get(spend_logs))
+        .route("/metrics", get(metrics_endpoint))
         .fallback(not_found)
         .with_state(state)
 }

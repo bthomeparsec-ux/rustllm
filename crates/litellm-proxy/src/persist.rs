@@ -82,6 +82,7 @@ mod tests {
             keys: KeyStore::new(Some("sk-master".into())),
             spend: SpendTracker::new(),
             logs: crate::logs::LogStore::new(),
+            metrics: crate::metrics::MetricsStore::new(),
             persist_path: path,
         })
     }
