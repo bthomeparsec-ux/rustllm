@@ -20,6 +20,36 @@ pub fn construct_provider(
         Some((p, r)) => (p, r),
         None => ("openai", model),
     };
+    if tag == "bedrock" {
+        let region = extra
+            .get("aws_region")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AWS_REGION").ok())
+            .unwrap_or_default();
+        let access_key = extra
+            .get("aws_access_key_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok())
+            .unwrap_or_default();
+        let secret_key = extra
+            .get("aws_secret_access_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok())
+            .unwrap_or_default();
+        let session_token = extra
+            .get("aws_session_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AWS_SESSION_TOKEN").ok())
+            .filter(|s| !s.is_empty());
+        let model_name = model.rsplit('/').next().unwrap_or(model);
+        return Arc::new(litellm_providers::BedrockProvider::new(
+            model_name, region, access_key, secret_key, session_token,
+        ));
+    }
     if tag == "azure" {
         let deployment = extra
             .get("azure_deployment_name")
@@ -77,6 +107,22 @@ mod provider_construction_tests {
             &extra(&[("api_base", serde_json::json!("https://r.openai.azure.com"))]),
         );
         assert_eq!(p.provider(), "azure");
+    }
+
+    #[test]
+    fn bedrock_uses_aws_extras() {
+        let p = construct_provider(
+            "bedrock/anthropic.claude-3-sonnet-20240229-v1:0",
+            None,
+            "ignored",
+            &extra(&[
+                ("aws_region", serde_json::json!("eu-west-1")),
+                ("aws_access_key_id", serde_json::json!("AKIA")),
+                ("aws_secret_access_key", serde_json::json!("SECRET")),
+            ]),
+        );
+        assert_eq!(p.provider(), "bedrock");
+        assert_eq!(p.model(), "anthropic.claude-3-sonnet-20240229-v1:0");
     }
 
     #[test]

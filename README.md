@@ -18,7 +18,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 ## Features
 
 - **OpenAI-compatible API**: `/v1/chat/completions` (streaming SSE + non-streaming), `/v1/embeddings`, `/v1/models`, `/health/*`
-- **Providers**: OpenAI + any OpenAI-compatible base (vLLM, Ollama, Mistral, DeepSeek, Groq, Together, ...), Azure OpenAI, Anthropic (full tool-call translation), Gemini, Cohere v2
+- **Providers**: OpenAI + any OpenAI-compatible base (vLLM, Ollama, Mistral, DeepSeek, Groq, Together, ...), Azure OpenAI, Anthropic (full tool-call translation), Gemini, Cohere v2, AWS Bedrock Converse (from-scratch SigV4, verified against official AWS vectors)
 - **Routing**: multiple deployments per model, weighted `simple-shuffle` or `latency-based` (EWMA) strategies, fallbacks, retries, timeouts, per-deployment cooldowns
 - **Virtual keys**: model allowlists, USD budgets, RPM limits, per-key parallel-request limits, expiry, spend tracking, update/block, teams (`team_id` + `/team/spend`), optional persistence (atomic JSON or SQLite) across restarts
 - **Guardrails**: config-driven `banned_words` request blocking
@@ -28,7 +28,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 - **Observability**: Prometheus `/metrics` (requests, tokens, spend by model)
 - **Legacy**: `/v1/completions` text-completion passthrough
 - **Pricing**: the full litellm `model_prices_and_context_window.json` catalog embedded — per-request cost accounting and request logs
-- **Offline test suite**: 105+ tests including 16 end-to-end tests against in-process mock upstreams
+- **Offline test suite**: 129 tests including 16 end-to-end tests against in-process mock upstreams
 
 ## Documentation
 

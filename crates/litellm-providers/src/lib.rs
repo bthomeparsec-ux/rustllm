@@ -1,10 +1,14 @@
 pub mod anthropic;
+pub mod bedrock;
 pub mod cohere;
+pub mod eventstream;
 pub mod gemini;
 pub mod openai;
+pub mod sigv4;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;
+pub use bedrock::BedrockProvider;
 pub use cohere::CohereProvider;
 pub use gemini::GeminiProvider;
 pub use openai::OpenAiProvider;

@@ -24,6 +24,24 @@ Constructed via the `azure` variant in the adapter (URL shape `{resource}/openai
 - Response translation: `content[]` text blocks → `message.content`; `tool_use` blocks → `tool_calls` (arguments serialized to a JSON string); `stop_reason` mapped `end_turn→stop`, `max_tokens→length`, `tool_use→tool_calls`.
 - Streaming: `message_start` (role delta + input tokens), `content_block_delta` (`text_delta` → content deltas, `partial_json` → tool-argument deltas), `content_block_start` with `tool_use` → tool_call delta, `message_delta` (finish reason + output tokens), `message_stop` → final usage event.
 
+## AWS Bedrock (`bedrock/` tag) — Converse API
+
+- Endpoint: `https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse` (+ `/converse-stream`), signed with **SigV4** implemented from scratch and verified against the official AWS SigV4 test suite vectors (get-vanilla, post-vanilla, get-vanilla-query-order-key-case, get-utf8).
+- Credentials from `litellm_params` extras or env: `aws_region`/`AWS_REGION`, `aws_access_key_id`/`AWS_ACCESS_KEY_ID`, `aws_secret_access_key`/`AWS_SECRET_ACCESS_KEY`, optional `aws_session_token`/`AWS_SESSION_TOKEN`.
+- Request translation: system → `system[]`, user text/parts → text blocks, assistant `tool_calls` → `toolUse` blocks, `tool` role → `toolResult` blocks, tools → `toolConfig.toolSpec` (JSON schema), params → `inferenceConfig.{maxTokens, temperature, topP}`.
+- Response translation: text + `toolUse` blocks → content/tool_calls; `stopReason` `end_turn→stop`, `max_tokens→length`, `tool_use→tool_calls`; `usage.{inputTokens, outputTokens}`.
+- Streaming: `/converse-stream` uses the AWS **event-stream** binary framing (incremental decoder, length-prefixed frames); events `messageStart`, `contentBlockDelta` (text and toolUse input deltas), `messageStop`, `metadata` (usage) are normalized to OpenAI chunks.
+
+```yaml
+model_list:
+  - model_name: bedrock-claude
+    litellm_params:
+      model: bedrock/anthropic.claude-3-sonnet-20240229-v1:0
+      aws_region: us-east-1
+      aws_access_key_id: ${AWS_ACCESS_KEY_ID}
+      aws_secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+```
+
 ## Gemini (`gemini/` tag)
 
 - Endpoint: `{api_base}/models/{model}:generateContent?key=...` and `:streamGenerateContent?alt=sse&key=...`; default base `https://generativelanguage.googleapis.com/v1beta`.
