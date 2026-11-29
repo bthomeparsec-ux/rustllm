@@ -8,6 +8,7 @@ WORKDIR /build
 COPY Cargo.toml ./
 COPY crates crates/
 COPY ui ui/
+COPY config config/
 # ui build output is committed (src/ui-assets) — no Node needed in the image
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
