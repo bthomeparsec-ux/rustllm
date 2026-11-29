@@ -49,6 +49,34 @@ Responses: standard OpenAI `chat.completion` object (non-stream) or `text/event-
 
 Body: `{"model": "...", "input": string | string[], "dimensions"?, "user"?}`. Routed to the first deployment of the model. OpenAI-compatible providers only (Anthropic/Gemini adapters reject with 400).
 
+## POST `/v1/messages` (Anthropic-native)
+
+Claude SDK compatible endpoint; the Anthropic messages format is translated
+to the internal chat format and back.
+
+```json
+POST /v1/messages
+{
+  "model": "claude-sonnet",
+  "max_tokens": 1024,
+  "system": "be terse",
+  "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+}
+```
+
+Response uses Anthropic shapes (`type: "message"`, `content[]`,
+`stop_reason`, `usage.input_tokens`/`output_tokens`). Requires a valid key
+with the model allowed; subject to RPM/parallel/budget limits.
+
+## POST `/v1/images/generations`
+
+OpenAI image API, forwarded to the model's provider deployment:
+
+```json
+POST /v1/images/generations
+{"model": "dall-e-3", "prompt": "a cat", "size": "1024x1024"}
+```
+
 ## POST `/v1/completions` (legacy)
 
 OpenAI text-completion passthrough (`prompt` instead of `messages`).
@@ -57,7 +85,7 @@ the upstream deployment model. Supported by OpenAI-compatible providers;
 Anthropic/Gemini return `400`. Usage in the response is costed and
 recorded (spend + metrics).
 
-## GET `/metrics` (no auth)
+## GET `/metrics`
 
 Prometheus text exposition format:
 
@@ -71,6 +99,34 @@ rustllm_spend_dollars_total 1250
 `rustllm_spend_dollars_total` counts micro-dollars (cost × 10⁶) to keep
 the counter integral. Failed requests carry their error status label.
 
+## POST `/v1/messages` (Anthropic-native)
+
+Claude SDK compatible endpoint; the Anthropic messages format is translated
+to the internal chat format and back.
+
+```json
+POST /v1/messages
+{
+  "model": "claude-sonnet",
+  "max_tokens": 1024,
+  "system": "be terse",
+  "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+}
+```
+
+Response uses Anthropic shapes (`type: "message"`, `content[]`,
+`stop_reason`, `usage.input_tokens`/`output_tokens`). Requires a valid key
+with the model allowed; subject to RPM/parallel/budget limits.
+
+## POST `/v1/images/generations`
+
+OpenAI image API, forwarded to the model's provider deployment:
+
+```json
+POST /v1/images/generations
+{"model": "dall-e-3", "prompt": "a cat", "size": "1024x1024"}
+```
+
 ## POST `/v1/completions` (legacy)
 
 OpenAI text-completion passthrough (`prompt` instead of `messages`).
@@ -79,7 +135,7 @@ the upstream deployment model. Supported by OpenAI-compatible providers;
 Anthropic/Gemini return `400`. Usage in the response is costed and
 recorded (spend + metrics).
 
-## GET `/metrics` (no auth)
+## GET `/metrics`
 
 Prometheus text exposition format:
 
@@ -93,7 +149,7 @@ rustllm_spend_dollars_total 1250
 `rustllm_spend_dollars_total` counts micro-dollars (cost × 10⁶) to keep
 the counter integral. Failed requests carry their error status label.
 
-## GET `/v1/models` (no auth)
+## GET `/v1/models`
 
 ```json
 {"object": "list", "data": [{"id": "gpt-4o", "object": "model", "owned_by": "rustllm"}]}

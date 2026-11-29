@@ -68,6 +68,21 @@ pub struct LitellmSettings {
     /// substrings (case-insensitive) are rejected with 400.
     #[serde(default)]
     pub banned_words: Vec<String>,
+    /// Response cache for identical non-streaming chat requests.
+    #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub cache_ttl_seconds: Option<u64>,
+    /// Callback webhook URLs; each completed request is POSTed to every
+    /// URL (fire-and-forget).
+    #[serde(default)]
+    pub callbacks: Vec<String>,
+    /// Global spend ceiling across all keys (USD).
+    #[serde(default)]
+    pub global_max_budget: Option<f64>,
+    /// Global requests-per-minute ceiling across all keys.
+    #[serde(default)]
+    pub global_max_requests_per_minute: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

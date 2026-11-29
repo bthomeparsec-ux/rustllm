@@ -74,6 +74,10 @@ pub fn construct_provider(
             model_name, region, access_key, secret_key, session_token,
         ));
     }
+    if let Some(mock) = extra.get("mock_response").and_then(|v| v.as_str()) {
+        let model_name = model.rsplit('/').next().unwrap_or(model);
+        return Arc::new(litellm_providers::MockProvider::new(model_name, mock));
+    }
     if tag == "azure" {
         let deployment = extra
             .get("azure_deployment_name")

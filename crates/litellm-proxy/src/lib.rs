@@ -1,3 +1,5 @@
+pub mod cache;
+pub mod callbacks;
 pub mod guardrails;
 pub mod keys;
 pub mod logs;
@@ -37,11 +39,16 @@ pub fn load_state_from_yaml(raw: &str) -> Result<Arc<AppState>, litellm_core::Li
         cfg.general_settings.key_store_path.as_deref(),
         cfg.general_settings.database_url.as_deref(),
     )?;
+    let cache = cache::Cache::new(
+        cfg.litellm_settings.cache,
+        cfg.litellm_settings.cache_ttl_seconds,
+    );
     let state = Arc::new(AppState {
         router,
         config: cfg,
         keys,
         spend: SpendTracker::new(),
+        cache,
         logs: logs::LogStore::new(),
         metrics: metrics::MetricsStore::new(),
         backend,

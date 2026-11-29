@@ -578,7 +578,7 @@ pub(crate) fn router_with_full(
         latency: Mutex::new(HashMap::new()),
         strategy,
         fallbacks: fallbacks.into_iter().collect(),
-        settings: crate::config::LitellmSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms, banned_words: Vec::new() },
+        settings: crate::config::LitellmSettings { drop_params: false, num_retries: Some(num_retries), request_timeout_ms: timeout_ms, banned_words: Vec::new() , ..Default::default() },
         cooldown_secs: 0,
         allowed_fails,
         state: Mutex::new(HashMap::new()),

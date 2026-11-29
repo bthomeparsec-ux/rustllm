@@ -255,7 +255,7 @@ impl ChatProvider for OpenAiProvider {
             || path.contains("..")
             || !path
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
         {
             return Err(litellm_core::LiteLLMError::BadRequest(
                 "invalid passthrough path".into(),

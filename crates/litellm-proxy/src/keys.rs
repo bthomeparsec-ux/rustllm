@@ -12,6 +12,8 @@ pub struct VirtualKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_id: Option<String>,
     pub max_budget: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_duration: Option<String>,
     pub max_parallel_requests: Option<u32>,
     pub rpm_limit: Option<u32>,
     pub models: Option<Vec<String>>,
@@ -77,17 +79,32 @@ impl KeyStore {
         rpm_limit: Option<u32>,
         team_id: Option<String>,
     ) -> VirtualKey {
+        self.generate_extended(key_alias, max_budget, None, models, rpm_limit, team_id, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_extended(
+        &self,
+        key_alias: impl Into<String>,
+        max_budget: Option<f64>,
+        budget_duration: Option<String>,
+        models: Option<Vec<String>>,
+        rpm_limit: Option<u32>,
+        team_id: Option<String>,
+        expires_at: Option<u64>,
+    ) -> VirtualKey {
         let key = format!("sk-{}", random_hex(24));
         let vk = VirtualKey {
             key: key.clone(),
             key_alias: key_alias.into(),
             team_id,
             max_budget,
+            budget_duration,
             max_parallel_requests: None,
             rpm_limit,
             models,
             blocked: false,
-            expires_at: None,
+            expires_at,
         };
         self.keys.lock().unwrap().insert(key, vk.clone());
         vk
@@ -115,6 +132,21 @@ impl KeyStore {
         self.keys.lock().unwrap().get(key).cloned()
     }
 
+    /// Parse a litellm budget_duration like "1d", "12h", "30m", "45s"
+    /// into seconds.
+    pub fn parse_budget_duration(s: &str) -> Option<u64> {
+        let s = s.trim();
+        let (n, unit) = s.split_at(s.len().saturating_sub(1));
+        let n: u64 = n.parse().ok()?;
+        match unit {
+            "d" => Some(n * 86_400),
+            "h" => Some(n * 3_600),
+            "m" => Some(n * 60),
+            "s" => Some(n),
+            _ => None,
+        }
+    }
+
     /// Patch selected fields of a virtual key. Returns the updated key or
     /// None when the key does not exist.
     pub fn update(&self, key: &str, patch: &KeyPatch) -> Option<VirtualKey> {
@@ -125,6 +157,9 @@ impl KeyStore {
         }
         if let Some(v) = patch.max_budget.as_ref() {
             vk.max_budget = *v;
+        }
+        if let Some(v) = patch.budget_duration.as_ref() {
+            vk.budget_duration = Some(v.clone());
         }
         if let Some(v) = patch.models.as_ref() {
             vk.models = v.clone();
@@ -215,6 +250,7 @@ impl KeyStore {
 pub struct KeyPatch {
     pub team_id: Option<Option<String>>,
     pub max_budget: Option<Option<f64>>,
+    pub budget_duration: Option<String>,
     pub models: Option<Option<Vec<String>>>,
     pub rpm_limit: Option<u32>,
     pub max_parallel_requests: Option<u32>,
@@ -236,6 +272,7 @@ pub struct KeySpend {
     pub rpm_window_start: Option<std::time::Instant>,
     pub rpm_count: u32,
     pub in_flight: u32,
+    pub budget_window_start: Option<std::time::Instant>,
 }
 
 impl SpendTracker {
@@ -292,6 +329,21 @@ impl SpendTracker {
 
     pub fn in_flight(&self, key: &str) -> u32 {
         self.inner.lock().unwrap().get(key).map(|e| e.in_flight).unwrap_or(0)
+    }
+
+    /// Reset the key's spend window when its budget_duration elapsed
+    /// (litellm's budget_duration feature: spend resets each window).
+    pub fn reset_budget_window_if_due(&self, key: &str, duration_secs: u64) {
+        let mut map = self.inner.lock().unwrap();
+        let entry = map.entry(key.to_string()).or_default();
+        let now = std::time::Instant::now();
+        match entry.budget_window_start {
+            Some(t) if now.duration_since(t).as_secs() < duration_secs => {}
+            _ => {
+                entry.budget_window_start = Some(now);
+                entry.total_spend = 0.0;
+            }
+        }
     }
 
     pub fn spend_of(&self, key: &str) -> KeySpend {
@@ -577,6 +629,7 @@ mod edge_case_tests {
         let t = SpendTracker::new();
         t.record("k1", 1.0, 5);
         store.restore(vec![VirtualKey {
+            budget_duration: None,
             key: "sk-second".into(),
             key_alias: "second".into(),
             team_id: None,

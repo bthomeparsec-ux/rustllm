@@ -68,6 +68,16 @@ async fn spawn_mock_upstream() -> String {
         }),
     )
         .route(
+        "/v1/images/generations",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            axum::Json(json!({
+                "created": 1,
+                "prompt": body["prompt"],
+                "data": [{"url": "https://example.com/img.png"}]
+            }))
+        }),
+    )
+        .route(
         "/v1/chat/completions",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             if body["model"].as_str().unwrap_or_default().contains("slow") {
@@ -1326,4 +1336,244 @@ async fn e2e_admin_dashboard_served() {
         .unwrap();
     assert_eq!(resp.status(), 302);
     assert_eq!(resp.headers().get(http::header::LOCATION).unwrap(), "/ui");
+}
+
+const CACHE_CONFIG: &str = r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: __UPSTREAM__
+      api_key: test-key
+litellm_settings:
+  cache: true
+  cache_ttl_seconds: 600
+general_settings:
+  master_key: sk-master-test
+"#;
+
+#[tokio::test]
+async fn e2e_cache_hits_same_request() {
+    let upstream = spawn_mock_upstream().await;
+    let cfg = CACHE_CONFIG.replace("__UPSTREAM__", &upstream);
+    let state = load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state);
+
+    let body = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "cache me"}]});
+    let (s1, _, b1) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body.clone())).await;
+    assert_eq!(s1, 200);
+    let v1: Value = serde_json::from_str(&b1).unwrap();
+    let (s2, _, b2) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body)).await;
+    assert_eq!(s2, 200);
+    let v2: Value = serde_json::from_str(&b2).unwrap();
+    assert_eq!(v1, v2, "cached response identical");
+
+    let (_, _, metrics) = call(&app, "GET", "/metrics", "sk-master-test", None).await;
+    assert!(metrics.contains("rustllm_cache_hits_total 1"), "metrics: {metrics}");
+
+    // different body must miss the cache
+    let other = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "different"}]});
+    let (s3, _, _) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(other)).await;
+    assert_eq!(s3, 200);
+}
+
+#[tokio::test]
+async fn e2e_callbacks_fire_webhook() {
+    let upstream = spawn_mock_upstream().await;
+    // webhook receiver
+    let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let h = hits.clone();
+    let rx = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            h.lock().unwrap().push(body);
+            axum::Json(json!({"ok": true}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, rx).await.unwrap(); });
+
+    let cfg = format!(
+        r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: {upstream}
+      api_key: test-key
+litellm_settings:
+  callbacks: ["http://{addr}/hook"]
+general_settings:
+  master_key: sk-master-test
+"#
+    );
+    let state = load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state);
+
+    let (s, _, _) = call(&app, "POST", "/v1/chat/completions", "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}))).await;
+    assert_eq!(s, 200);
+    for _ in 0..20 {
+        if hits.lock().unwrap().len() == 1 { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let events = hits.lock().unwrap().clone();
+    assert_eq!(events.len(), 1, "webhook must fire exactly once");
+    assert_eq!(events[0]["event"], "completion");
+    assert_eq!(events[0]["model"], "gpt-4o");
+    assert!(events[0]["cost"].as_f64().unwrap() > 0.0);
+}
+
+#[tokio::test]
+async fn e2e_mock_response_deployment() {
+    let cfg = r#"
+model_list:
+  - model_name: fake-model
+    litellm_params:
+      model: openai/fake-model
+      mock_response: "This is a canned reply."
+general_settings:
+  master_key: sk-master-test
+"#;
+    let state = load_state_from_yaml(cfg).unwrap();
+    let app = build_app(state);
+
+    let (s, _, body) = call(&app, "POST", "/v1/chat/completions", "sk-master-test",
+        Some(json!({"model": "fake-model", "messages": [{"role": "user", "content": "anything"}]}))).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s, 200);
+    assert_eq!(body["choices"][0]["message"]["content"], "This is a canned reply.");
+    assert!(body["usage"]["total_tokens"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn e2e_anthropic_native_messages_endpoint() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (s, _, body) = call(&app, "POST", "/v1/messages", "sk-master-test",
+        Some(json!({
+            "model": "gpt-4o",
+            "max_tokens": 100,
+            "system": "be terse",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                {"role": "assistant", "content": "hi"},
+                {"role": "user", "content": "and now?"}
+            ]
+        }))).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s, 200, "body: {body}");
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["role"], "assistant");
+    assert_eq!(body["content"][0]["type"], "text");
+    assert_eq!(body["content"][0]["text"], "Hello from mock");
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["usage"]["input_tokens"], 10);
+    assert_eq!(body["usage"]["output_tokens"], 5);
+
+    // auth still required
+    let (s, _, _) = call(&app, "POST", "/v1/messages", "", Some(json!({"model": "gpt-4o", "messages": []}))).await;
+    assert_eq!(s, 401);
+    // bad model
+    let (s, _, _) = call(&app, "POST", "/v1/messages", "sk-master-test",
+        Some(json!({"model": "no-such", "messages": []}))).await;
+    assert_eq!(s, 404);
+}
+
+#[tokio::test]
+async fn e2e_images_generations_passthrough() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let (s, _, body) = call(&app, "POST", "/v1/images/generations", "sk-master-test",
+        Some(json!({"model": "gpt-4o", "prompt": "a cat"}))).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s, 200, "body: {body}");
+    assert_eq!(body["prompt"], "a cat");
+
+    let (s, _, _) = call(&app, "POST", "/v1/images/generations", "", Some(json!({"model": "gpt-4o"}))).await;
+    assert_eq!(s, 401);
+}
+
+#[tokio::test]
+async fn e2e_global_rpm_limit() {
+    let upstream = spawn_mock_upstream().await;
+    let cfg = format!(
+        r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: {upstream}
+      api_key: test-key
+litellm_settings:
+  global_max_requests_per_minute: 1
+general_settings:
+  master_key: sk-master-test
+"#
+    );
+    let state = load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state);
+
+    let body = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]});
+    let (s1, _, _) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body.clone())).await;
+    assert_eq!(s1, 200);
+    let (s2, _, _) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body)).await;
+    assert_eq!(s2, 429, "global rpm must trip across all keys");
+}
+
+#[tokio::test]
+async fn e2e_global_max_budget() {
+    let upstream = spawn_mock_upstream().await;
+    let cfg = format!(
+        r#"
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: {upstream}
+      api_key: test-key
+      cost_per_1k_input: 100
+litellm_settings:
+  global_max_budget: 0.0
+general_settings:
+  master_key: sk-master-test
+"#
+    );
+    let state = load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state);
+
+    let body = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]});
+    let (s1, _, _) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body.clone())).await;
+    assert_eq!(s1, 200, "first request under global budget");
+    let (s2, _, b2) = call(&app, "POST", "/v1/chat/completions", "sk-master-test", Some(body)).await;
+    assert_eq!(s2, 429, "global budget must trip, body: {b2}");
+}
+
+#[tokio::test]
+async fn e2e_budget_duration_resets_spend_window() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // key with budget 0.000001 and 1s duration
+    let (_, _, gen) = call(&app, "POST", "/key/generate", "sk-master-test",
+        Some(json!({"key_alias": "win", "max_budget": 0.000001, "budget_duration": "1s"}))).await;
+    let gen: Value = serde_json::from_str(&gen).unwrap();
+    let key = gen["key"].as_str().unwrap().to_string();
+
+    let body = json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]});
+    let (s1, _, _) = call(&app, "POST", "/v1/chat/completions", &key, Some(body.clone())).await;
+    assert_eq!(s1, 200);
+    // spend recorded -> over budget now
+    let (s2, _, _) = call(&app, "POST", "/v1/chat/completions", &key, Some(body.clone())).await;
+    assert_eq!(s2, 429, "over budget within window");
+    // wait out the window -> spend resets
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let (s3, _, _) = call(&app, "POST", "/v1/chat/completions", &key, Some(body)).await;
+    assert_eq!(s3, 200, "budget window reset allows new requests");
 }

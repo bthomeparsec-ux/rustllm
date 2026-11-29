@@ -289,6 +289,7 @@ mod tests {
 
     fn state_with(backend: Option<Arc<dyn PersistenceBackend>>) -> Arc<AppState> {
         Arc::new(AppState {
+            cache: crate::cache::Cache::new(false, None),
             router: litellm_router::Router::from_config(&ProxyConfig::default()),
             config: ProxyConfig::default(),
             keys: KeyStore::new(Some("sk-master".into())),

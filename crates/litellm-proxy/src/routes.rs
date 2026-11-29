@@ -21,6 +21,7 @@ pub struct AppState {
     pub config: ProxyConfig,
     pub keys: KeyStore,
     pub spend: SpendTracker,
+    pub cache: crate::cache::Cache,
     pub logs: crate::logs::LogStore,
     pub metrics: crate::metrics::MetricsStore,
     pub backend: Option<std::sync::Arc<dyn crate::persist::PersistenceBackend>>,
@@ -133,6 +134,12 @@ pub fn parse_chat_request(body: &Value) -> Result<ChatRequest, LiteLLMError> {
 /// route so limits cannot be bypassed via a secondary endpoint.
 /// Reserves a parallel slot; callers must `finish_parallel` on every path.
 fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> {
+    let global_rpm = state.config.litellm_settings.global_max_requests_per_minute;
+    if let Some(limit) = global_rpm {
+        if !state.spend.check_rpm(GLOBAL_RPM_KEY, limit) {
+            return Err(key_error_response(&KeyError::RpmExceeded(limit)));
+        }
+    }
     if let Some(vk) = state.keys.get(api_key) {
         if let Some(rpm) = vk.rpm_limit {
             if !state.spend.check_rpm(api_key, rpm) {
@@ -144,6 +151,11 @@ fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> 
                 return Err(key_error_response(&e));
             }
         }
+        if let (Some(_), Some(dur)) = (vk.max_budget, vk.budget_duration.as_deref()) {
+            if let Some(secs) = KeyStore::parse_budget_duration(dur) {
+                state.spend.reset_budget_window_if_due(api_key, secs);
+            }
+        }
     }
     let spent = state.spend.spend_of(api_key).total_spend;
     if let Err(e) = state.keys.check_budget(Some(api_key), spent) {
@@ -152,8 +164,22 @@ fn preflight_limits(state: &SharedState, api_key: &str) -> Result<(), Response> 
         }
         return Err(key_error_response(&e));
     }
+    if let Some(max) = state.config.litellm_settings.global_max_budget {
+        let (global, _, _) = state.spend.global_spend();
+        if global > max {
+            if state.keys.get(api_key).is_some() {
+                state.spend.finish_parallel(api_key);
+            }
+            return Err(key_error_response(&KeyError::BudgetExceeded {
+                spent: global,
+                budget: max,
+            }));
+        }
+    }
     Ok(())
 }
+
+const GLOBAL_RPM_KEY: &str = "__global__";
 
 async fn chat_completions(
     State(state): State<SharedState>,
@@ -207,6 +233,26 @@ async fn chat_completions(
 
     if req.stream {
         stream_response(state, api_key, req, request_id, started).await
+    } else if let Some(cached) = state.cache.get(&req) {
+        state.metrics.inc_counter("rustllm_cache_hits_total", &[]);
+        state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &req.model)]);
+        state.spend.finish_parallel(&api_key);
+        let log = crate::logs::RequestLog {
+            request_id,
+            timestamp: litellm_core::now_secs(),
+            key: mask_key(&api_key),
+            key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+            model: req.model.clone(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cost: 0.0,
+            status: 200,
+            duration_ms: started.elapsed().as_millis() as u64,
+            stream: false,
+        };
+        state.logs.record(log.clone());
+        crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+        axum::Json(cached).into_response()
     } else {
         match state.router.chat(&req).await {
             Ok(resp) => {
@@ -221,7 +267,7 @@ async fn chat_completions(
                 state.metrics.add_counter("rustllm_tokens_total", &[("direction", "completion"), ("model", &resp.model)], resp.usage.completion_tokens);
                 state.metrics.add_counter("rustllm_spend_dollars_total", &[], (cost * 1_000_000.0) as u64);
                 state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &resp.model)]);
-                state.logs.record(crate::logs::RequestLog {
+                let log = crate::logs::RequestLog {
                     request_id: request_id.clone(),
                     timestamp: litellm_core::now_secs(),
                     key: mask_key(&api_key),
@@ -233,7 +279,12 @@ async fn chat_completions(
                     status: 200,
                     duration_ms: started.elapsed().as_millis() as u64,
                     stream: false,
-                });
+                };
+                if let Ok(v) = serde_json::to_value(&resp) {
+                    state.cache.put(&req, &v);
+                }
+                state.logs.record(log.clone());
+                crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
                 crate::persist::persist_if_configured(&state);
                 Json(resp).into_response()
             }
@@ -241,7 +292,7 @@ async fn chat_completions(
                 record_failure_spend(&state, &api_key);
                 state.spend.finish_parallel(&api_key);
                 state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &req.model)]);
-                state.logs.record(crate::logs::RequestLog {
+                let log = crate::logs::RequestLog {
                     request_id: request_id.clone(),
                     timestamp: litellm_core::now_secs(),
                     key: mask_key(&api_key),
@@ -253,11 +304,18 @@ async fn chat_completions(
                     status: e.http_status(),
                     duration_ms: started.elapsed().as_millis() as u64,
                     stream: false,
-                });
+                };
+                state.logs.record(log.clone());
+                crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
                 error_response(&e)
             }
         }
     }
+}
+
+fn valid_budget_duration(s: &str) -> Option<String> {
+    KeyStore::parse_budget_duration(s)?;
+    Some(s.to_string())
 }
 
 fn record_failure_spend(state: &SharedState, api_key: &str) {
@@ -407,6 +465,171 @@ async fn health_readiness(State(state): State<SharedState>) -> Response {
     (status, Json(body)).into_response()
 }
 
+/// POST /v1/messages — Anthropic-native messages API, translated to the
+/// internal chat format and back, so Claude SDK clients work unchanged.
+async fn anthropic_messages(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    let model = body["model"]
+        .as_str()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    if model.is_empty() {
+        return error_response(&LiteLLMError::BadRequest("missing field: model".into()));
+    }
+    if let Err(e) = state.keys.authenticate(Some(&api_key), &model) {
+        return key_error_response(&e);
+    }
+    if !state.router.has_model(&model) {
+        return error_response(&LiteLLMError::NotFound(format!(
+            "model `{model}` not found"
+        )));
+    }
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
+    }
+
+    // translate anthropic body -> ChatRequest
+    let mut messages: Vec<litellm_core::Message> = Vec::new();
+    if let Some(system) = body["system"].as_str() {
+        messages.push(litellm_core::Message {
+            role: litellm_core::Role::System,
+            content: Some(litellm_core::MessageContent::Text(system.to_string())),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    }
+    let raw_msgs = match body["messages"].as_array() {
+        Some(m) => m.clone(),
+        None => {
+            state.spend.finish_parallel(&api_key);
+            return error_response(&LiteLLMError::BadRequest(
+                "missing or bad field messages".into(),
+            ));
+        }
+    };
+    for m in &raw_msgs {
+        let role = match m["role"].as_str().unwrap_or("user") {
+            "assistant" => litellm_core::Role::Assistant,
+            _ => litellm_core::Role::User,
+        };
+        let text = match &m["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        messages.push(litellm_core::Message {
+            role,
+            content: Some(litellm_core::MessageContent::Text(text)),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    }
+    let mut req = ChatRequest::new(model.clone(), messages);
+    req.max_tokens = body["max_tokens"].as_u64();
+    req.temperature = body["temperature"].as_f64();
+    req.stream = false;
+
+    let started = std::time::Instant::now();
+    let request_id = litellm_core::gen_id("msg");
+    match state.router.chat(&req).await {
+        Ok(resp) => {
+            let cost = state.router.usage_cost(&model, &resp.usage);
+            state.spend.record(&api_key, cost, resp.usage.total_tokens);
+            state.spend.finish_parallel(&api_key);
+            state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
+            let text = resp
+                .choices
+                .first()
+                .and_then(|c| c.message.content.as_ref().map(|c| c.text()))
+                .unwrap_or_default();
+            let out = json!({
+                "id": format!("msg_{request_id}"),
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn",
+                "stop_sequence": Value::Null,
+                "usage": {
+                    "input_tokens": resp.usage.prompt_tokens,
+                    "output_tokens": resp.usage.completion_tokens,
+                }
+            });
+            let log = crate::logs::RequestLog {
+                request_id,
+                timestamp: litellm_core::now_secs(),
+                key: mask_key(&api_key),
+                key_alias: state.keys.get(&api_key).map(|vk| vk.key_alias.clone()),
+                model: resp.model.clone(),
+                prompt_tokens: resp.usage.prompt_tokens,
+                completion_tokens: resp.usage.completion_tokens,
+                cost,
+                status: 200,
+                duration_ms: started.elapsed().as_millis() as u64,
+                stream: false,
+            };
+            state.logs.record(log.clone());
+            crate::callbacks::fire_callbacks(&state.config.litellm_settings.callbacks, &log);
+            crate::persist::persist_if_configured(&state);
+            Json(out).into_response()
+        }
+        Err(e) => {
+            state.spend.finish_parallel(&api_key);
+            state.metrics.inc_counter("rustllm_requests_total", &[("status", &e.http_status().to_string()), ("model", &model)]);
+            error_response(&e)
+        }
+    }
+}
+
+/// POST /v1/images/generations — OpenAI image API forwarded to the
+/// model's provider deployment.
+async fn images_generations(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    let Some(model) = body["model"].as_str().map(|s| s.to_string()) else {
+        return error_response(&LiteLLMError::BadRequest("missing field: model".into()));
+    };
+    if let Err(e) = state.keys.authenticate(Some(&api_key), &model) {
+        return key_error_response(&e);
+    }
+    if let Err(resp) = preflight_limits(&state, &api_key) {
+        return resp;
+    }
+    match state
+        .router
+        .passthrough(Some(&model), "images/generations", body)
+        .await
+    {
+        Ok(resp) => {
+            state.spend.record(&api_key, 0.0, 0);
+            state.spend.finish_parallel(&api_key);
+            state.metrics.inc_counter("rustllm_requests_total", &[("status", "200"), ("model", &model)]);
+            Json(resp).into_response()
+        }
+        Err(e) => {
+            state.spend.finish_parallel(&api_key);
+            error_response(&e)
+        }
+    }
+}
+
 async fn key_generate(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -418,9 +641,10 @@ async fn key_generate(
     if !state.keys.is_master(&api_key) {
         return auth_error(Some(&api_key));
     }
-    let vk = state.keys.generate_full(
+    let vk = state.keys.generate_extended(
         body["key_alias"].as_str().unwrap_or("default-key"),
         body["max_budget"].as_f64(),
+        body["budget_duration"].as_str().and_then(valid_budget_duration),
         body.get("models").and_then(|m| m.as_array()).map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(|s| s.to_string()))
@@ -428,10 +652,12 @@ async fn key_generate(
         }),
         body["rpm_limit"].as_u64().map(|v| v as u32),
         body["team_id"].as_str().map(|s| s.to_string()),
+        body["expires_at"].as_u64(),
     );
     let mut response = vk.clone();
     if body.get("max_parallel_requests").is_some() || body.get("expires_at").is_some() {
         state.keys.update(&vk.key, &crate::keys::KeyPatch {
+            budget_duration: None,
             team_id: None,
             max_budget: None,
             models: None,
@@ -719,6 +945,7 @@ async fn key_update(
         return error_response(&LiteLLMError::BadRequest("missing field: key".into()));
     };
     let patch = crate::keys::KeyPatch {
+        budget_duration: body["budget_duration"].as_str().map(|s| s.to_string()),
         team_id: body.get("team_id").map(|v| v.as_str().map(|s| s.to_string())),
         max_budget: body.get("max_budget").map(|v| v.as_f64()),
         models: body.get("models").and_then(|v| v.as_array()).map(|a| {
@@ -863,6 +1090,8 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/models", get(list_models))
+        .route("/v1/messages", post(anthropic_messages))
+        .route("/v1/images/generations", post(images_generations))
         .route("/v1/completions", post(legacy_completions))
         .route("/openai/{path}", post(openai_passthrough))
         .route("/health/liveliness", get(health_liveliness))

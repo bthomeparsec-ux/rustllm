@@ -18,12 +18,14 @@ pub mod bedrock;
 pub mod cohere;
 pub mod eventstream;
 pub mod gemini;
+pub mod mock;
 pub mod openai;
 pub mod sigv4;
 pub mod sse;
 pub mod vertex;
 
 pub use anthropic::AnthropicProvider;
+pub use mock::MockProvider;
 pub use bedrock::BedrockProvider;
 pub use vertex::VertexProvider;
 pub use cohere::CohereProvider;

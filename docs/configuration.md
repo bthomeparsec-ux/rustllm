@@ -68,6 +68,36 @@ litellm_settings:
   drop_params: true           # accepted, informational
   banned_words:               # guardrail: reject requests containing these
     - "internal-project-name"
+  cache: true                 # response cache for identical non-stream chats
+  cache_ttl_seconds: 600      # default 600
+  callbacks:                  # webhooks POSTed on every completed request
+    - "https://obs.example.com/hook"
+  global_max_budget: 100.0    # proxy-wide spend ceiling (USD)
+  global_max_requests_per_minute: 600
+```
+
+### Budget windows
+
+Virtual keys accept a `budget_duration` (`"1d"`, `"12h"`, `"30m"`, `"45s"`)
+via `/key/generate` or `/key/update`. When the window elapses the key's spend
+resets to zero, matching litellm's budget_duration feature:
+
+```json
+POST /key/generate
+{"key_alias": "team-a", "max_budget": 10.0, "budget_duration": "1d"}
+```
+
+### mock_response
+
+Any deployment can serve canned responses without network access (litellm's
+`mock_response`), useful for tests and demos:
+
+```yaml
+model_list:
+  - model_name: fake-model
+    litellm_params:
+      model: openai/fake-model
+      mock_response: "This is a canned reply."
 ```
 
 ## `router_settings`
