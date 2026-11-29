@@ -1239,3 +1239,44 @@ async fn e2e_passthrough_path_traversal_rejected() {
         assert_ne!(resp.status(), 200, "{unrouted} must not reach the upstream");
     }
 }
+
+#[tokio::test]
+async fn e2e_admin_dashboard_served() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            http::Request::builder()
+                .uri("/ui")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("/global/spend"), "dashboard must call the spend API");
+    assert!(!html.contains("sk-master"), "shell must not embed secrets");
+
+    let resp = app
+        .clone()
+        .oneshot(http::Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 302);
+    assert_eq!(resp.headers().get(http::header::LOCATION).unwrap(), "/ui");
+}

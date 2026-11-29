@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustllm admin</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --fg: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --ok: #3fb950;
+    --warn: #d29922; --err: #f85149; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           padding: 14px 22px; border-bottom: 1px solid var(--border);
+           background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .3px; }
+  header h1 .accent { color: var(--accent); }
+  header .spacer { flex: 1; }
+  main { max-width: 1200px; margin: 0 auto; padding: 22px; }
+  .card { background: var(--panel); border: 1px solid var(--border);
+          border-radius: 8px; padding: 16px 18px; margin-bottom: 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px;
+             color: var(--muted); margin: 0 0 12px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--border);
+          border-radius: 8px; padding: 14px 16px; }
+  .stat .label { color: var(--muted); font-size: 12px; }
+  .stat .value { font-size: 22px; font-family: var(--mono); margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500;
+       padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 6px 8px; border-bottom: 1px solid #21262d; font-family: var(--mono);
+       font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  .pill { padding: 1px 8px; border-radius: 10px; font-size: 11px; }
+  .pill.ok { background: rgba(63,185,80,.15); color: var(--ok); }
+  .pill.blocked { background: rgba(248,81,73,.15); color: var(--err); }
+  input, button, select { background: #0d1117; color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+    font-size: 13px; }
+  input:focus { outline: 1px solid var(--accent); }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--err); border-color: rgba(248,81,73,.4); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .error-banner { background: rgba(248,81,73,.12); border: 1px solid rgba(248,81,73,.4);
+    color: var(--err); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px;
+    display: none; }
+  .actions { display: flex; gap: 6px; }
+  .health { font-size: 12px; }
+  .health .dot { display: inline-block; width: 8px; height: 8px;
+    border-radius: 50%; margin-right: 5px; }
+  .health .dot.up { background: var(--ok); }
+  .health .dot.down { background: var(--err); }
+  #key-input { width: 260px; font-family: var(--mono); }
+  .empty { color: var(--muted); font-style: italic; padding: 8px; }
+  .form-grid { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .form-grid label { display: flex; flex-direction: column; gap: 4px;
+    font-size: 12px; color: var(--muted); }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel);
+    border: 1px solid var(--ok); color: var(--ok); padding: 10px 16px;
+    border-radius: 8px; font-family: var(--mono); font-size: 12px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="accent">rust</span>llm <span class="muted">admin</span></h1>
+  <span class="health" id="health"><span class="dot down"></span>checking…</span>
+  <div class="spacer"></div>
+  <input id="key-input" type="password" placeholder="master key (sk-…)">
+  <button id="save-key" class="primary">Sign in</button>
+  <button id="refresh">Refresh</button>
+</header>
+<main>
+  <div class="error-banner" id="banner"></div>
+
+  <div class="stats" id="stats">
+    <div class="stat"><div class="label">Total spend</div><div class="value" id="s-spend">–</div></div>
+    <div class="stat"><div class="label">Requests</div><div class="value" id="s-reqs">–</div></div>
+    <div class="stat"><div class="label">Tokens</div><div class="value" id="s-tokens">–</div></div>
+    <div class="stat"><div class="label">Models</div><div class="value" id="s-models">–</div></div>
+    <div class="stat"><div class="label">Keys</div><div class="value" id="s-keys">–</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Virtual keys</h2>
+    <div class="form-grid" style="margin-bottom:14px">
+      <label>Alias <input id="nk-alias" placeholder="team-a"></label>
+      <label>Max budget ($, blank = ∞) <input id="nk-budget" type="number" step="0.01" min="0"></label>
+      <label>RPM (blank = ∞) <input id="nk-rpm" type="number" min="0"></label>
+      <label>Models (comma-sep, blank = all) <input id="nk-models" placeholder="gpt-4o"></label>
+      <button id="gen-key" class="primary">Generate key</button>
+    </div>
+    <table id="keys-table">
+      <thead><tr><th>Key</th><th>Alias</th><th>Team</th><th>Budget</th><th>Spend</th><th>Requests</th><th>RPM</th><th>Models</th><th>Status</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Models</h2>
+    <table id="models-table">
+      <thead><tr><th>Model name</th><th>Provider</th><th>Upstream model</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Recent requests</h2>
+    <table id="logs-table">
+      <thead><tr><th>Time</th><th>Request</th><th>Key</th><th>Model</th><th>Tokens (p/c)</th><th>Cost</th><th>Status</th><th>Latency</th><th>Stream</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let authed = false;
+
+function banner(msg) {
+  const b = $("banner");
+  if (!msg) { b.style.display = "none"; return; }
+  b.textContent = msg; b.style.display = "block";
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  setTimeout(() => t.style.display = "none", 3500);
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function fmtMoney(v) {
+  if (v == null) return "∞";
+  return "$" + Number(v).toFixed(4);
+}
+function fmtTime(ts) {
+  return new Date(ts * 1000).toLocaleTimeString();
+}
+function authHeaders() {
+  const key = sessionStorage.getItem("rustllm_key") || "";
+  return { "Authorization": "Bearer " + key, "Content-Type": "application/json" };
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) } });
+  if (r.status === 401) { authed = false; throw new Error("unauthorized"); }
+  if (!r.ok) throw new Error(path + " -> " + r.status);
+  const ct = r.headers.get("content-type") || "";
+  return ct.includes("json") ? r.json() : r.text();
+}
+
+async function loadHealth() {
+  try {
+    await fetch("/health/readiness").then(r => r.json());
+    $("health").innerHTML = '<span class="dot up"></span>ready';
+  } catch {
+    $("health").innerHTML = '<span class="dot down"></span>down';
+  }
+}
+
+async function loadOverview() {
+  const [spend, models, keys] = await Promise.all([
+    api("/global/spend"), api("/v1/models"), api("/key/info"),
+  ]);
+  $("s-spend").textContent = "$" + Number(spend.total_spend).toFixed(4);
+  $("s-reqs").textContent = spend.total_requests;
+  $("s-tokens").textContent = spend.total_tokens;
+  $("s-models").textContent = (models.data || []).length;
+  $("s-keys").textContent = (keys.keys || []).length;
+}
+
+function renderKeys(keys) {
+  const tb = $("keys-table").querySelector("tbody");
+  tb.innerHTML = "";
+  if (!keys.length) { tb.innerHTML = '<tr><td colspan="10" class="empty">no virtual keys</td></tr>'; return; }
+  for (const k of keys) {
+    const tr = document.createElement("tr");
+    const status = k.blocked
+      ? '<span class="pill blocked">blocked</span>'
+      : '<span class="pill ok">active</span>';
+    const act = k.blocked
+      ? `<button class="primary" onclick="unblockKey('${esc(k.key)}')">Unblock</button>`
+      : `<button class="danger" onclick="blockKey('${esc(k.key)}')">Block</button>`;
+    tr.innerHTML = `<td>${esc(k.key)}</td><td>${esc(k.key_alias)}</td><td>${esc(k.team_id || "–")}</td>` +
+      `<td>${fmtMoney(k.max_budget)}</td><td>$${Number(k.spend).toFixed(4)}</td>` +
+      `<td>${k.total_requests}</td><td>${k.rpm_limit ?? "∞"}</td>` +
+      `<td>${esc((k.models || []).join(", ") || "all")}</td><td>${status}</td><td>${act}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+async function loadKeys() { const d = await api("/key/info"); renderKeys(d.keys || []); }
+
+async function loadModels() {
+  const [names, info] = await Promise.all([api("/v1/models"), api("/model/info").catch(() => null)]);
+  const tb = $("models-table").querySelector("tbody");
+  tb.innerHTML = "";
+  const details = {};
+  if (info && info.models) for (const m of info.models) details[m.model_name] = m;
+  for (const m of names.data || []) {
+    const d = details[m.id] || {};
+    const dep = (d.deployments || [])[0] || {};
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${esc(m.id)}</td><td>${esc(dep.provider || "openai-compatible")}</td>` +
+      `<td>${esc(dep.model || "–")}</td>`;
+    tb.appendChild(tr);
+  }
+  if (!(names.data || []).length) tb.innerHTML = '<tr><td colspan="3" class="empty">no models configured</td></tr>';
+}
+
+function renderLogs(logs) {
+  const tb = $("logs-table").querySelector("tbody");
+  tb.innerHTML = "";
+  if (!logs.length) { tb.innerHTML = '<tr><td colspan="9" class="empty">no requests yet</td></tr>'; return; }
+  for (const l of logs) {
+    const tr = document.createElement("tr");
+    const status = l.status === 200
+      ? `<span class="pill ok">${l.status}</span>`
+      : `<span class="pill blocked">${l.status}</span>`;
+    tr.innerHTML = `<td>${fmtTime(l.timestamp)}</td><td>${esc(l.request_id)}</td>` +
+      `<td>${esc(l.key)}</td><td>${esc(l.model)}</td>` +
+      `<td>${l.prompt_tokens}/${l.completion_tokens}</td>` +
+      `<td>$${Number(l.cost).toFixed(5)}</td><td>${status}</td><td>${l.duration_ms}ms</td>` +
+      `<td>${l.stream ? "sse" : "json"}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+async function loadLogs() {
+  const d = await api("/spend/logs");
+  renderLogs(d.logs || []);
+}
+
+async function loadAll() {
+  if (!authed) return;
+  banner(null);
+  try {
+    await Promise.all([loadOverview(), loadKeys(), loadModels(), loadLogs()]);
+  } catch (e) {
+    if (e.message === "unauthorized") {
+      banner("Unauthorized — enter the master key above. Virtual keys cannot open the admin dashboard.");
+    } else { banner(e.message); }
+  }
+}
+
+async function generateKey() {
+  try {
+    const models = $("nk-models").value.trim();
+    const body = {
+      key_alias: $("nk-alias").value.trim() || "dashboard-key",
+      max_budget: $("nk-budget").value ? Number($("nk-budget").value) : null,
+      rpm_limit: $("nk-rpm").value ? Number($("nk-rpm").value) : null,
+    };
+    if (models) body.models = models.split(",").map(s => s.trim()).filter(Boolean);
+    const vk = await api("/key/generate", { method: "POST", body: JSON.stringify(body) });
+    toast("created " + vk.key);
+    ["nk-alias", "nk-budget", "nk-rpm", "nk-models"].forEach(i => $(i).value = "");
+    await loadKeys();
+  } catch (e) { banner("generate failed: " + e.message); }
+}
+
+async function blockKey(key) {
+  try {
+    await api("/key/block", { method: "POST", body: JSON.stringify({ key, blocked: true }) });
+    toast("blocked " + key);
+    await loadKeys();
+  } catch (e) { banner("block failed: " + e.message); }
+}
+async function unblockKey(key) {
+  try {
+    await api("/key/update", { method: "POST", body: JSON.stringify({ key, blocked: false }) });
+    toast("unblocked " + key);
+    await loadKeys();
+  } catch (e) { banner("unblock failed: " + e.message); }
+}
+
+function signIn() {
+  const key = $("key-input").value.trim();
+  if (!key) { banner("Enter the master key."); return; }
+  sessionStorage.setItem("rustllm_key", key);
+  authed = true;
+  loadAll();
+}
+
+$("save-key").onclick = signIn;
+$("key-input").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
+$("refresh").onclick = () => loadAll();
+$("gen-key").onclick = generateKey;
+
+loadHealth();
+setInterval(loadHealth, 10000);
+const saved = sessionStorage.getItem("rustllm_key");
+if (saved) { authed = true; $("key-input").value = saved; loadAll(); }
+</script>
+</body>
+</html>

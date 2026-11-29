@@ -4,6 +4,7 @@ pub mod logs;
 pub mod metrics;
 pub mod persist;
 pub mod routes;
+pub mod ui;
 
 pub use keys::{KeyError, KeyPatch, KeyStore, KeySpend, SpendTracker, VirtualKey};
 pub use logs::{LogStore, RequestLog};

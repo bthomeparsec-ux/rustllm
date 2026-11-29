@@ -842,6 +842,14 @@ async fn not_found() -> Response {
     error_response(&LiteLLMError::NotFound("route not found".into()))
 }
 
+async fn dashboard() -> axum::response::Response {
+    crate::ui::dashboard()
+}
+
+async fn root_redirect() -> axum::response::Response {
+    crate::ui::redirect_to_ui()
+}
+
 pub fn build_app(state: SharedState) -> AxumRouter {
     AxumRouter::new()
         .route("/v1/chat/completions", post(chat_completions))
@@ -862,6 +870,8 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/global/spend", get(global_spend))
         .route("/spend/logs", get(spend_logs))
         .route("/metrics", get(metrics_endpoint))
+        .route("/ui", get(dashboard))
+        .route("/", get(root_redirect))
         .fallback(not_found)
         .with_state(state)
 }
