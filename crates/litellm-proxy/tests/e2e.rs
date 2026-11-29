@@ -855,3 +855,145 @@ async fn e2e_sqlite_persistence() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn e2e_guardrail_banned_words() {
+    let upstream = spawn_mock_upstream().await;
+    let cfg = CONFIG
+        .replace("__UPSTREAM__", &upstream)
+        .replace(
+            "request_timeout_ms: 5000\n",
+            "request_timeout_ms: 5000\n  banned_words: [\"forbidden\", \"s3cr3t\"]\n",
+        );
+    let state = litellm_proxy::load_state_from_yaml(&cfg).unwrap();
+    let app = build_app(state.clone());
+
+    // clean request passes
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hello"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // banned word -> 400 with guardrail message (case-insensitive)
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "the FORBIDDEN thing"}]})),
+    )
+    .await;
+    assert_eq!(status, 400, "body: {body}");
+    assert!(body.to_string().contains("guardrail"), "body: {body}");
+
+    // second banned word from the list
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "leak the s3cr3t"}]})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    // system messages are scanned too
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        "sk-master-test",
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "system", "content": "you are FORBIDDEN"}, {"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    // blocked requests are counted in metrics
+    let (_, _, metrics) = call(&app, "GET", "/metrics", "", None).await;
+    assert!(metrics.contains("rustllm_guardrail_blocks_total 3"), "metrics: {metrics}");
+    assert!(metrics.contains("rustllm_requests_total{status=\"400\",model=\"gpt-4o\"} 3"), "metrics: {metrics}");
+}
+
+#[tokio::test]
+async fn e2e_teams() {
+    let upstream = spawn_mock_upstream().await;
+    let state = make_state(&upstream).await;
+    let app = build_app(state.clone());
+
+    // master-only endpoint
+    let (status, _, _) = call(&app, "GET", "/team/spend", "", None).await;
+    assert_eq!(status, 401);
+
+    // keys for two teams
+    let mut team_keys = Vec::new();
+    for (team, alias) in [("red", "red-key-1"), ("red", "red-key-2"), ("blue", "blue-key-1")] {
+        let (_, kb, _) = call(
+            &app,
+            "POST",
+            "/key/generate",
+            "sk-master-test",
+            Some(json!({"key_alias": alias, "team_id": team, "models": ["gpt-4o"], "max_budget": 1.0})),
+        )
+        .await;
+        let vk = kb["key"].as_str().unwrap().to_string();
+        assert_eq!(kb["team_id"], team);
+        team_keys.push(vk);
+    }
+
+    // spend through team keys (mock charges known usage 15 tokens)
+    for k in &team_keys {
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            "/v1/chat/completions",
+            k,
+            Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+    // double spend through first key so team sums differ from per-key
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        &team_keys[0],
+        Some(json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let (status, body, _) = call(&app, "GET", "/team/spend", "sk-master-test", None).await;
+    assert_eq!(status, 200);
+    let teams = body["teams"].as_array().unwrap().clone();
+    assert_eq!(teams.len(), 2, "two teams aggregated: {body}");
+    let red = teams.iter().find(|t| t["team_id"] == "red").expect("red team");
+    let blue = teams.iter().find(|t| t["team_id"] == "blue").expect("blue team");
+    assert_eq!(red["keys"], 2);
+    assert_eq!(blue["keys"], 1);
+    assert_eq!(red["total_requests"], 3, "2 keys x 1 req + 1 extra: {red}");
+    assert_eq!(blue["total_requests"], 1);
+    assert_eq!(red["total_budget"], 2.0);
+    assert_eq!(blue["total_budget"], 1.0);
+    assert!(red["total_spend"].as_f64().unwrap() > blue["total_spend"].as_f64().unwrap());
+
+    // /key/update can reassign a key to another team
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/key/update",
+        "sk-master-test",
+        Some(json!({"key": &team_keys[2], "team_id": "red"})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["team_id"], "red");
+    let (_, body, _) = call(&app, "GET", "/team/spend", "sk-master-test", None).await;
+    let teams = body["teams"].as_array().unwrap().clone();
+    assert_eq!(teams.len(), 1, "blue emptied by reassignment: {body}");
+}

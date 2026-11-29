@@ -1,3 +1,4 @@
+pub mod guardrails;
 pub mod keys;
 pub mod logs;
 pub mod metrics;
@@ -7,6 +8,7 @@ pub mod routes;
 pub use keys::{KeyError, KeyPatch, KeyStore, KeySpend, SpendTracker, VirtualKey};
 pub use logs::{LogStore, RequestLog};
 pub use metrics::MetricsStore;
+pub use guardrails::check_banned_words;
 pub use routes::{build_app, AppState, SharedState};
 
 use std::sync::Arc;

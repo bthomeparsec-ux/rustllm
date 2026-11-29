@@ -125,7 +125,8 @@ Returns the created virtual key object (the only time the raw key is returned).
 
 ```json
 {"key": "sk-...", "max_budget": 10.0, "models": ["gpt-4o"], "rpm_limit": 60,
- "max_parallel_requests": 5, "expires_at": 1735689600, "blocked": false}
+ "max_parallel_requests": 5, "expires_at": 1735689600, "blocked": false,
+ "team_id": "red"}
 ```
 All fields optional; only provided fields are patched. `404` for unknown keys.
 
@@ -166,6 +167,18 @@ The model is usable immediately. Same `litellm_params` grammar as config.yaml
 ```
 Removes all deployments for the model. `404` if absent.
 
+## GET `/team/spend` (master only)
+
+Aggregates spend per `team_id` across that team's keys:
+
+```json
+{"teams": [
+  {"team_id": "red", "keys": 2, "total_spend": 0.84, "total_requests": 5,
+   "total_tokens": 9137, "total_budget": 2.0}
+]}
+```
+Keys are assigned teams via `team_id` on `/key/generate` or `/key/update`.
+
 ## GET `/global/spend` (master only)
 
 ```json
@@ -187,6 +200,13 @@ The last 100 requests (most recent first), from a bounded ring buffer of
 ```
 Failed requests (including unknown-model 404s) are logged with their error
 status and zero cost. Keys are always masked in logs.
+
+## Guardrails
+
+`litellm_settings.banned_words` in config.yaml: requests whose message text
+contains any listed substring (case-insensitive, all roles scanned) are
+rejected with `400 bad_request` and counted in
+`rustllm_guardrail_blocks_total`.
 
 ---
 

@@ -9,6 +9,8 @@ use std::sync::Mutex;
 pub struct VirtualKey {
     pub key: String,
     pub key_alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
     pub max_budget: Option<f64>,
     pub max_parallel_requests: Option<u32>,
     pub rpm_limit: Option<u32>,
@@ -61,10 +63,22 @@ impl KeyStore {
         models: Option<Vec<String>>,
         rpm_limit: Option<u32>,
     ) -> VirtualKey {
+        self.generate_full(key_alias, max_budget, models, rpm_limit, None)
+    }
+
+    pub fn generate_full(
+        &self,
+        key_alias: impl Into<String>,
+        max_budget: Option<f64>,
+        models: Option<Vec<String>>,
+        rpm_limit: Option<u32>,
+        team_id: Option<String>,
+    ) -> VirtualKey {
         let key = format!("sk-{}", random_hex(24));
         let vk = VirtualKey {
             key: key.clone(),
             key_alias: key_alias.into(),
+            team_id,
             max_budget,
             max_parallel_requests: None,
             rpm_limit,
@@ -85,6 +99,9 @@ impl KeyStore {
     pub fn update(&self, key: &str, patch: &KeyPatch) -> Option<VirtualKey> {
         let mut map = self.keys.lock().unwrap();
         let vk = map.get_mut(key)?;
+        if let Some(v) = patch.team_id.as_ref() {
+            vk.team_id = v.clone();
+        }
         if let Some(v) = patch.max_budget.as_ref() {
             vk.max_budget = *v;
         }
@@ -114,6 +131,17 @@ impl KeyStore {
 
     pub fn all_keys(&self) -> Vec<VirtualKey> {
         self.keys.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Keys belonging to a team (team_id match).
+    pub fn keys_for_team(&self, team_id: &str) -> Vec<VirtualKey> {
+        self.keys
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|vk| vk.team_id.as_deref() == Some(team_id))
+            .cloned()
+            .collect()
     }
 
     pub fn restore(&self, keys: Vec<VirtualKey>) {
@@ -164,6 +192,7 @@ impl KeyStore {
 /// Partial update for a virtual key (admin /key/update).
 #[derive(Debug, Default, Clone)]
 pub struct KeyPatch {
+    pub team_id: Option<Option<String>>,
     pub max_budget: Option<Option<f64>>,
     pub models: Option<Option<Vec<String>>>,
     pub rpm_limit: Option<u32>,

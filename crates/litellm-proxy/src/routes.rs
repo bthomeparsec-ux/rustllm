@@ -149,6 +149,11 @@ async fn chat_completions(
     if let Err(e) = state.keys.authenticate(Some(&api_key), &req.model) {
         return key_error_response(&e);
     }
+    if let Err(e) = crate::guardrails::check_banned_words(&req, &state.config.litellm_settings.banned_words) {
+        state.metrics.inc_counter("rustllm_requests_total", &[("status", "400"), ("model", &req.model)]);
+        state.metrics.inc_counter("rustllm_guardrail_blocks_total", &[]);
+        return error_response(&e);
+    }
     if !state.router.has_model(&req.model) {
         let err = LiteLLMError::NotFound(format!(
             "model `{}` not found; call GET /v1/models to see available models",
@@ -383,7 +388,7 @@ async fn key_generate(
     if !state.keys.is_master(&api_key) {
         return auth_error(Some(&api_key));
     }
-    let vk = state.keys.generate(
+    let vk = state.keys.generate_full(
         body["key_alias"].as_str().unwrap_or("default-key"),
         body["max_budget"].as_f64(),
         body.get("models").and_then(|m| m.as_array()).map(|a| {
@@ -392,10 +397,12 @@ async fn key_generate(
                 .collect()
         }),
         body["rpm_limit"].as_u64().map(|v| v as u32),
+        body["team_id"].as_str().map(|s| s.to_string()),
     );
     let mut response = vk.clone();
     if body.get("max_parallel_requests").is_some() || body.get("expires_at").is_some() {
         state.keys.update(&vk.key, &crate::keys::KeyPatch {
+            team_id: None,
             max_budget: None,
             models: None,
             rpm_limit: None,
@@ -430,6 +437,7 @@ async fn key_info(
             json!({
                 "key": mask_key(&vk.key),
                 "alias": vk.key_alias,
+                "team_id": vk.team_id,
                 "max_budget": vk.max_budget,
                 "spend": spend.total_spend,
                 "total_requests": spend.total_requests,
@@ -615,6 +623,7 @@ async fn key_update(
         return error_response(&LiteLLMError::BadRequest("missing field: key".into()));
     };
     let patch = crate::keys::KeyPatch {
+        team_id: body.get("team_id").map(|v| v.as_str().map(|s| s.to_string())),
         max_budget: body.get("max_budget").map(|v| v.as_f64()),
         models: body.get("models").and_then(|v| v.as_array()).map(|a| {
             Some(
@@ -660,6 +669,49 @@ async fn metrics_endpoint(State(state): State<SharedState>) -> Response {
         .into_response()
 }
 
+async fn team_spend(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(api_key) = bearer(&headers) else {
+        return auth_error(None);
+    };
+    if !state.keys.is_master(&api_key) {
+        return auth_error(Some(&api_key));
+    }
+    let teams = state.keys.all_keys();
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
+    for vk in &teams {
+        let Some(team) = vk.team_id.clone() else { continue };
+        if seen.contains(&team) {
+            continue;
+        }
+        seen.push(team.clone());
+        let keys = state.keys.keys_for_team(&team);
+        let mut spend = 0.0f64;
+        let mut requests = 0u64;
+        let mut tokens = 0u64;
+        let mut budget = 0.0f64;
+        for k in &keys {
+            let s = state.spend.spend_of(&k.key);
+            spend += s.total_spend;
+            requests += s.total_requests;
+            tokens += s.total_tokens;
+            budget += k.max_budget.unwrap_or(0.0);
+        }
+        out.push(json!({
+            "team_id": team,
+            "keys": keys.len(),
+            "total_spend": spend,
+            "total_requests": requests,
+            "total_tokens": tokens,
+            "total_budget": budget,
+        }));
+    }
+    Json(json!({"teams": out})).into_response()
+}
+
 async fn block_key(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -698,6 +750,7 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/model/new", post(model_new))
         .route("/model/delete", post(model_delete))
         .route("/key/info", get(key_info))
+        .route("/team/spend", get(team_spend))
         .route("/key/update", post(key_update))
         .route("/key/block", post(block_key))
         .route("/global/spend", get(global_spend))

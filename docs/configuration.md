@@ -66,6 +66,8 @@ litellm_settings:
   num_retries: 2              # attempts per deployment (0 = single try)
   request_timeout_ms: 60000   # per-attempt timeout
   drop_params: true           # accepted, informational
+  banned_words:               # guardrail: reject requests containing these
+    - "internal-project-name"
 ```
 
 ## `router_settings`
@@ -96,6 +98,11 @@ general_settings:
 spend record, and loads it at boot. Corrupt or future-version files fail
 startup with a config error. RPM windows reset on load (they are rolling
 counters).
+
+`database_url: sqlite:path/to.db` switches persistence to a SQLite backend
+(bundled rusqlite, transactional saves). sqlite wins when both are set;
+other database_url schemes are accepted but ignored (warned) until a
+Postgres backend lands.
 
 ## Environment overrides
 

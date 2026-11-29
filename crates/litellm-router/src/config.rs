@@ -64,6 +64,10 @@ pub struct LitellmSettings {
     pub num_retries: Option<u32>,
     #[serde(default)]
     pub request_timeout_ms: Option<u64>,
+    /// Guardrail: requests whose message text contains any of these
+    /// substrings (case-insensitive) are rejected with 400.
+    #[serde(default)]
+    pub banned_words: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

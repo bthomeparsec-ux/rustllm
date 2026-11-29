@@ -37,6 +37,13 @@ Virtual keys are random `sk-<24 hex>` values held in the in-memory `KeyStore`.
 5. model configured → 404
 6. inference → upstream errors surface with upstream status
 
+## Teams
+
+Keys may carry a `team_id` (set at generate time or via `/key/update`).
+`GET /team/spend` (master) aggregates spend, requests, tokens and budget
+per team. Team assignment does not change request permissions — it is a
+reporting/budgeting grouping, like litellm teams.
+
 ## Updating keys
 
 `POST /key/update` (master) patches any subset of the fields above on an
