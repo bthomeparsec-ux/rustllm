@@ -1269,11 +1269,58 @@ async fn e2e_admin_dashboard_served() {
         .unwrap();
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("/global/spend"), "dashboard must call the spend API");
+    assert!(html.contains("/ui/app.js"), "shell must load the TS bundle");
     assert!(!html.contains("sk-master"), "shell must not embed secrets");
+
+    // TS bundle served with JS content type and data endpoints wired
+    let resp = app
+        .clone()
+        .oneshot(
+            http::Request::builder()
+                .uri("/ui/app.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/javascript"));
+    let js = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(js.contains("/global/spend"), "bundle calls spend API");
+    assert!(js.contains("/key/info"), "bundle calls keys API");
 
     let resp = app
         .clone()
+        .oneshot(
+            http::Request::builder()
+                .uri("/ui/app.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/css"));
+
+    let resp = app
         .oneshot(http::Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
         .unwrap();

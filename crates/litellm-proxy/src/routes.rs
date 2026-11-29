@@ -846,6 +846,14 @@ async fn dashboard() -> axum::response::Response {
     crate::ui::dashboard()
 }
 
+async fn dashboard_js() -> axum::response::Response {
+    crate::ui::app_js()
+}
+
+async fn dashboard_css() -> axum::response::Response {
+    crate::ui::app_css()
+}
+
 async fn root_redirect() -> axum::response::Response {
     crate::ui::redirect_to_ui()
 }
@@ -871,6 +879,8 @@ pub fn build_app(state: SharedState) -> AxumRouter {
         .route("/spend/logs", get(spend_logs))
         .route("/metrics", get(metrics_endpoint))
         .route("/ui", get(dashboard))
+        .route("/ui/app.js", get(dashboard_js))
+        .route("/ui/app.css", get(dashboard_css))
         .route("/", get(root_redirect))
         .fallback(not_found)
         .with_state(state)

@@ -1,0 +1,15 @@
+{
+  "name": "rustllm-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "rustllm admin dashboard — TypeScript source, bundled by esbuild and embedded into the Rust binary",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}
