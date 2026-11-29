@@ -1,9 +1,11 @@
 pub mod anthropic;
+pub mod cohere;
 pub mod gemini;
 pub mod openai;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;
+pub use cohere::CohereProvider;
 pub use gemini::GeminiProvider;
 pub use openai::OpenAiProvider;
 
@@ -38,6 +40,7 @@ pub fn from_model_string(
         "gemini" | "vertex_ai" => {
             std::sync::Arc::new(GeminiProvider::with_base(model_name, base, api_key))
         }
+        "cohere" => std::sync::Arc::new(CohereProvider::with_base(model_name, base, api_key)),
         _ => std::sync::Arc::new(OpenAiProvider::new(model_name, base, api_key)),
     }
 }
